@@ -69,6 +69,7 @@ import com.bettermifitness.sync.platform.loginKeyboardOptions
 import com.bettermifitness.sync.platform.setPlainText
 import com.bettermifitness.sync.theme.BrandShapes
 import com.bettermifitness.sync.ui.components.PrimaryButton
+import com.bettermifitness.sync.ui.sync.PixelSleepPreview
 import com.bettermifitness.sync.ui.components.StickyCtaBar
 import com.bettermifitness.sync.ui.icons.AppIcon
 import com.bettermifitness.sync.ui.icons.AppIcons
@@ -233,6 +234,8 @@ private fun CredentialsStep(
         ErrorBanner(errorMessage)
 
         Spacer(Modifier.height(20.dp))
+        PixelSleepPreview(enabled = !isLoading)
+
         Text(
             L10n.string(L10n.loginPrivacy),
             style = MaterialTheme.typography.labelSmall,

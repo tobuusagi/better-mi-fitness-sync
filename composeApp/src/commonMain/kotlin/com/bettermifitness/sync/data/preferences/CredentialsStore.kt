@@ -184,8 +184,6 @@ class CredentialsStore(
         private val LOGIN_REGION_KEY = stringPreferencesKey("login_region")
         private val REGION_DISCOVERY_SOURCE_KEY = stringPreferencesKey("region_discovery_source")
         private val REGION_LATEST_EPOCH_KEY = stringPreferencesKey("region_latest_epoch")
-        private val SSECURITY_KEY = stringPreferencesKey("ssecurity")
-        private val PASS_TOKEN_KEY = stringPreferencesKey("pass_token")
         private val DEVICE_ID_KEY = stringPreferencesKey("device_id")
         private val C_USER_ID_KEY = stringPreferencesKey("c_user_id")
         private val SESSION_REFRESHED_AT_KEY = stringPreferencesKey("session_refreshed_at")

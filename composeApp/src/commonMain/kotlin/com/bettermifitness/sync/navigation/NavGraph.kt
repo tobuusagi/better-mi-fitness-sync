@@ -25,6 +25,8 @@ import com.bettermifitness.sync.ui.home.HomeScreen
 import com.bettermifitness.sync.ui.login.LoginScreen
 import com.bettermifitness.sync.ui.settings.SettingsScreen
 import com.bettermifitness.sync.ui.sync.SyncScreen
+import com.bettermifitness.sync.ui.sync.PixelSleepSyncScreen
+import com.bettermifitness.sync.ui.sync.pixelSleepSyncAvailable
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.sharedKoinViewModel
 
@@ -32,6 +34,7 @@ private object Routes {
     const val HOME = "home"
     const val SETTINGS = "settings"
     const val SYNC = "sync"
+    const val PIXEL_SLEEP = "pixel-sleep"
 }
 
 // Login is not in NavHost, so Back from Home cannot pop to Login.
@@ -101,6 +104,9 @@ fun NavGraph() {
                     HomeScreen(
                         viewModel = entry.sharedKoinViewModel(navController),
                         onSyncClick = { navController.navigate(Routes.SYNC) },
+                        onSleepSyncClick = if (pixelSleepSyncAvailable) ({
+                            navController.navigate(Routes.PIXEL_SLEEP) { launchSingleTop = true }
+                        }) else null,
                         onSettingsClick = { navController.navigate(Routes.SETTINGS) },
                         onLogout = { auth = AuthBootstrap.LoggedOut },
                     )
@@ -111,6 +117,11 @@ fun NavGraph() {
                         onBack = { navController.popBackStack() },
                         onLogout = { auth = AuthBootstrap.LoggedOut },
                     )
+                }
+                if (pixelSleepSyncAvailable) {
+                    composable(Routes.PIXEL_SLEEP) {
+                        PixelSleepSyncScreen(sessionManager, onBack = { navController.popBackStack() })
+                    }
                 }
                 composable(Routes.SYNC) { entry ->
                     SyncScreen(

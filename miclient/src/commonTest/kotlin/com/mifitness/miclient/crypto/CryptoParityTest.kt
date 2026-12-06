@@ -68,6 +68,23 @@ class CryptoParityTest {
     }
 
     @Test
+    fun cnSleepFormsMatchIndependentPythonReference() {
+        // mi-fitness 0.2.0 output for a synthetic secret, nonce and payload.
+        val plaintext = """{"key":"sleep"}"""
+        val read = MiCloudSigner.buildCnHealthForm(
+            "GET", "/app/v1/data/get_aggregated_fitness_data_by_time", ssecurity, plaintext, nonce,
+        )
+        val write = MiCloudSigner.buildCnHealthForm(
+            "POST", "/app/v1/data/up_fitness_data", ssecurity, plaintext, nonce,
+        )
+        assertEquals("7ewaeF5BhBgfe+Kuxh9q", read.data)
+        assertEquals("ZZjkq9IdRC39ykEnmrRKMhsqVppSMCnDmwCKcg==", read.rc4Hash)
+        assertEquals("kawtFJtY2mI9k1TPudtN7mFUSuw=", read.signature)
+        assertEquals("a9GFsqMdWWvIiFYZipNdKTdMa5lVMUrQyQvVcg==", write.rc4Hash)
+        assertEquals("0tmuApksGmTPDRRzxFSuiVtRzlk=", write.signature)
+    }
+
+    @Test
     fun nonceIs12BytesBase64() {
         val nonce = MiCloudSigner.generateNonce()
         val decoded = Base64.decode(nonce)

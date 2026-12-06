@@ -135,6 +135,7 @@ object L10n {
     val homeBackgroundSync get() = MR.strings.home_background_sync
     val homeNever get() = MR.strings.home_never
     val homeSyncing get() = MR.strings.home_syncing
+    val homeSleepSync get() = MR.strings.home_sleep_sync
     val homeSyncNow get() = MR.strings.home_sync_now
     val homeOpenSettings get() = MR.strings.home_open_settings
     val homeFailedSuffix get() = MR.strings.home_failed_suffix

@@ -58,6 +58,26 @@ object MiCloudSigner {
         )
     }
 
+    /** CN health-app form: its two fields share one RC4 stream in sorted field order. */
+    internal fun buildCnHealthForm(
+        method: String,
+        path: String,
+        ssecurity: String,
+        plaintext: String,
+        nonce: String = generateNonce(),
+    ): EncryptedRequest {
+        require(method == "GET" || method == "POST")
+        val signedNonce = computeSignedNonce(ssecurity, nonce)
+        val rc4 = SkippedRC4(base64Decode(signedNonce))
+        val data = base64Encode(rc4.process(plaintext.encodeToByteArray()))
+        val hash = base64Encode(Hash.sha1("$method&$path&data=$plaintext&$signedNonce".encodeToByteArray()))
+        val rc4Hash = base64Encode(rc4.process(hash.encodeToByteArray()))
+        val signature = base64Encode(Hash.sha1(
+            "$method&$path&data=$data&rc4_hash__=$rc4Hash&$signedNonce".encodeToByteArray(),
+        ))
+        return EncryptedRequest(nonce, data, rc4Hash, signature, signedNonce)
+    }
+
     /** Decrypts a base64-encoded response body using the signedNonce from the request. */
     fun decryptResponse(signedNonce: String, responseBase64: String): ByteArray {
         val ciphertext = base64Decode(responseBase64)

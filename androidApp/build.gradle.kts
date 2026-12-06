@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.androidApplication)
     alias(libs.plugins.composeCompiler)
@@ -24,7 +26,10 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.bettermifitness.sync"
+        // A privately signed build can coexist with an already installed upstream APK.
+        val sideBySide = providers.gradleProperty("sleepBridgeSideBySide").orNull == "true"
+        applicationId = if (sideBySide) "com.bettermifitness.sync.sleepbridge" else "com.bettermifitness.sync"
+        manifestPlaceholders["appLabel"] = if (sideBySide) "Mi Fitness Sleep Bridge" else "Better Mi Fitness Sync"
         minSdk = 28
         targetSdk = 36
         versionCode = appVersionCode
@@ -49,7 +54,7 @@ android {
     //   2. Env vars: KEYSTORE_FILE, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD
     // If none is provided, the release build stays unsigned (CI must inject secrets).
     val keystorePropsFile = rootProject.file("androidApp/keystore.properties")
-    val keystoreProps = java.util.Properties()
+    val keystoreProps = Properties()
     if (keystorePropsFile.exists()) {
         keystorePropsFile.inputStream().use { keystoreProps.load(it) }
     }

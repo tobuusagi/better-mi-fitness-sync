@@ -329,8 +329,8 @@ class MiDirectApi(private val client: MiDataClient) {
     }
 
     private fun parseDataListResponse(json: JsonElement): FitnessResponse<HeartRateEntry> {
+        val resultObj = requireMiReadResult(json) ?: return FitnessResponse()
         val obj = json.jsonObject
-        val resultObj = obj["result"]?.jsonObject ?: return FitnessResponse()
         val dataList = resultObj["data_list"]?.jsonArray?.map { item ->
             val entry = item.jsonObject
             HeartRateEntry(
@@ -351,8 +351,8 @@ class MiDirectApi(private val client: MiDataClient) {
     }
 
     private fun parseLatestResponse(json: JsonElement): FitnessResponse<SleepEntry> {
+        val resultObj = requireMiReadResult(json) ?: return FitnessResponse()
         val obj = json.jsonObject
-        val resultObj = obj["result"]?.jsonObject ?: return FitnessResponse()
         val dataList = resultObj["data_list"]?.jsonArray?.map { item ->
             val entry = item.jsonObject
             SleepEntry(

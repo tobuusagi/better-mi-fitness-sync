@@ -24,6 +24,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -61,6 +62,7 @@ fun HomeScreen(
     onSyncClick: () -> Unit,
     onSettingsClick: () -> Unit,
     onLogout: () -> Unit,
+    onSleepSyncClick: (() -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsState()
 
@@ -110,21 +112,28 @@ fun HomeScreen(
         },
         bottomBar = {
             StickyCtaBar(modifier = Modifier.navigationBarsPadding()) {
-                PrimaryButton(
-                    text = primaryLabel,
-                    onClick = {
-                        when {
-                            state.healthNeedsAction -> viewModel.openHealthService()
-                            !canUpdate -> onSettingsClick()
-                            else -> {
-                                if (!state.isSyncing) viewModel.startSyncIfIdle()
-                                onSyncClick()
-                            }
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    onSleepSyncClick?.let { openSleep ->
+                        OutlinedButton(onClick = openSleep, modifier = Modifier.fillMaxWidth()) {
+                            Text(L10n.string(L10n.homeSleepSync))
                         }
-                    },
-                    loading = state.isSyncing,
-                    icon = if (!canUpdate && !state.healthNeedsAction) null else AppIcons.Sync,
-                )
+                    }
+                    PrimaryButton(
+                        text = primaryLabel,
+                        onClick = {
+                            when {
+                                state.healthNeedsAction -> viewModel.openHealthService()
+                                !canUpdate -> onSettingsClick()
+                                else -> {
+                                    if (!state.isSyncing) viewModel.startSyncIfIdle()
+                                    onSyncClick()
+                                }
+                            }
+                        },
+                        loading = state.isSyncing,
+                        icon = if (!canUpdate && !state.healthNeedsAction) null else AppIcons.Sync,
+                    )
+                }
             }
         },
     ) { padding ->

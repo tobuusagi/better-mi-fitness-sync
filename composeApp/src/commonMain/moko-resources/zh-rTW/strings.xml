@@ -206,4 +206,5 @@
     <string name="background_restricted">此裝置上背景 App 重新整理受到限制</string>
     <string name="background_unknown">背景 App 重新整理狀態未知</string>
     <string name="background_unknown_status">未知</string>
+    <string name="home_sleep_sync">睡眠同步</string>
 </resources>

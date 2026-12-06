@@ -206,4 +206,5 @@
     <string name="background_restricted">Background App Refresh is restricted on this device</string>
     <string name="background_unknown">Background App Refresh status unknown</string>
     <string name="background_unknown_status">Unknown</string>
+    <string name="home_sleep_sync">Sleep sync</string>
 </resources>
