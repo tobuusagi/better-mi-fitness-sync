@@ -201,6 +201,12 @@ interface MiSleepPilotLedger {
     /** Atomically and durably reserve account + day before the first write; never reset on an error. */
     suspend fun reserve(dayStartSeconds: Long): Boolean
     suspend fun wasReserved(dayStartSeconds: Long): Boolean
+    /**
+     * Drop a stale reservation for one day (e.g. its cloud rows were deleted,
+     * or a previous write never landed). The next write re-reserves the day.
+     * Only used when the cloud holds no rows from this bridge for the day.
+     */
+    suspend fun clearReservation(dayStartSeconds: Long)
 }
 
 /** One wake day, with no blind retries. */

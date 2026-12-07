@@ -56,18 +56,58 @@ fun SleepWritebackSummary.toLogWriteback(): SyncLogWriteback = SyncLogWriteback(
     skipReason = skipReason,
 )
 
+/** Platform sink for the file copy of the sync log (Android external storage). Absent on platforms without one. */
+interface SyncLogFileSink {
+    suspend fun append(entry: SyncLogEntry)
+}
+
+/**
+ * Plain-text rendering of one log entry, same content as the log screen:
+ * time, trigger, outcome, normal items, summary, skip details and the
+ * per-night detail. Used for the file copy (adb pull).
+ */
+fun formatSyncLogEntry(entry: SyncLogEntry): String {
+    val lines = mutableListOf<String>()
+    lines += "[${entry.timestampIso}] ${entry.trigger} outcome=${entry.outcome}"
+    if (entry.normalItems.isNotEmpty()) {
+        lines += entry.normalItems.joinToString(" · ") { "${it.key} ${it.status} ${it.count}" }
+    }
+    if (entry.summary.isNotBlank()) lines += entry.summary
+    val writeback = entry.writeback
+    if (writeback != null) {
+        if (writeback.skipDetails.isNotEmpty()) {
+            lines += "跳过明细："
+            lines += writeback.skipDetails
+        }
+        if (writeback.detail.isNotBlank()) {
+            lines += "逐晚诊断："
+            lines += writeback.detail
+        }
+    }
+    return lines.joinToString("\n")
+}
+
 /**
  * Append-only sync log, newest first, last 30 entries, persisted in the same
  * DataStore as the other sync prefs (key sync_log_json). A log failure never
- * affects a sync run.
+ * affects a sync run. When a [fileSink] is provided (Android), each entry is
+ * also appended to the log file; the sink itself honours the file-log toggle.
  */
-class SyncLogStore(private val dataStore: DataStore<Preferences>) {
+class SyncLogStore(
+    private val dataStore: DataStore<Preferences>,
+    private val fileSink: SyncLogFileSink? = null,
+) {
     private val json = Json { ignoreUnknownKeys = true }
 
     suspend fun append(entry: SyncLogEntry) {
         try {
             val updated = (listOf(entry) + load()).take(30)
             dataStore.edit { it[SYNC_LOG_KEY] = json.encodeToString(updated) }
+        } catch (e: Exception) {
+            // Never break sync for a log write.
+        }
+        try {
+            fileSink?.append(entry)
         } catch (e: Exception) {
             // Never break sync for a log write.
         }

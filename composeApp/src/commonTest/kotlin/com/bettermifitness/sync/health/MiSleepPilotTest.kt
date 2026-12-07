@@ -126,6 +126,19 @@ class MiSleepPilotTest {
         assertEquals(PIXEL_IMPORT_SOURCE, server.raw.last().getValue("sid").jsonPrimitive.content)
     }
 
+    @Test fun appendClearsStaleReservationWhenCloudHasNoOwnRows() = runBlocking {
+        val phone = JsonObject(plan.raw.single() + ("sid" to JsonPrimitive("phone")))
+        val originalReport = JsonObject(plan.daily + ("owner" to JsonPrimitive("phone")))
+        val server = FakeServer().apply { raw += phone; daily += originalReport }
+        val ledger = MemoryLedger()
+        // A previous write reserved the day, but its rows never landed (or
+        // were deleted from the cloud), so the cloud holds no own rows.
+        // The stale reservation must not block the re-append.
+        assertTrue(ledger.reserve(plan.dayStartSeconds))
+        assertEquals(MiSleepAppendResult.VERIFIED, server.protocol.appendKeepingDaily(plan, ledger))
+        assertEquals(listOf("up_fitness_data"), server.writes)
+    }
+
     @Test fun appendWithLegacySameEndDoesNotSend() = runBlocking {
         val legacy = JsonObject(plan.raw.single() + ("sid" to JsonPrimitive("default")))
         val server = FakeServer().apply { raw += legacy; daily += plan.daily }
@@ -362,6 +375,9 @@ class MiSleepPilotTest {
         val days = mutableSetOf<Long>()
         override suspend fun reserve(dayStartSeconds: Long) = days.add(dayStartSeconds)
         override suspend fun wasReserved(dayStartSeconds: Long) = dayStartSeconds in days
+        override suspend fun clearReservation(dayStartSeconds: Long) {
+            days.remove(dayStartSeconds)
+        }
     }
 
     private class FakeServer {

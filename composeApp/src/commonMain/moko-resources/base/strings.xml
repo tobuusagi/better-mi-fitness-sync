@@ -127,6 +127,7 @@
     <string name="sync_log_summary">Write-back summary</string>
     <string name="sync_log_skip_details">Skipped details</string>
     <string name="sync_log_detail">Per-night detail</string>
+    <string name="sync_log_file_toggle">Write log to file</string>
     <string name="home_sync_log">Sync log ›</string>
 
     <!-- Metrics -->

@@ -33,11 +33,14 @@ interface SyncPreferencesPort {
     val enabledMetrics: Flow<Set<String>>
     val syncRangeDays: Flow<Int>
     val syncLogJson: Flow<String?>
+    /** Whether sync log entries are also appended to a file (adb pull). Default true. */
+    val syncLogFileEnabled: Flow<Boolean>
     suspend fun updateLastSync(timestamp: String)
     suspend fun updateLastBackgroundSync(timestamp: String)
     suspend fun updateLastSyncOutcome(status: String, message: String?)
     suspend fun updateLastBackgroundSyncOutcome(status: String, message: String?)
     suspend fun updateSyncLogJson(json: String)
+    suspend fun setSyncLogFileEnabled(enabled: Boolean)
 }
 
 /**

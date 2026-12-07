@@ -127,6 +127,7 @@
     <string name="sync_log_summary">回写小结</string>
     <string name="sync_log_skip_details">跳过明细</string>
     <string name="sync_log_detail">逐晚诊断</string>
+    <string name="sync_log_file_toggle">写日志文件</string>
     <string name="home_sync_log">同步日志 ›</string>
 
     <!-- Metrics -->

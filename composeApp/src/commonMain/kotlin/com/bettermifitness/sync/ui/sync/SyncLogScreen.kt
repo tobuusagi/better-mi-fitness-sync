@@ -2,6 +2,7 @@ package com.bettermifitness.sync.ui.sync
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,6 +18,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -27,6 +29,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -61,25 +64,40 @@ fun SyncLogScreen(viewModel: SyncLogViewModel, onBack: () -> Unit) {
             )
         },
     ) { padding ->
-        if (entries.isEmpty()) {
-            Column(
-                modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp),
-                verticalArrangement = Arrangement.Top,
+        val fileLogEnabled by viewModel.fileLogEnabled.collectAsState()
+        Column(
+            modifier = Modifier.fillMaxSize().padding(padding),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
+                    L10n.string(L10n.syncLogFileToggle),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Switch(
+                    checked = fileLogEnabled,
+                    onCheckedChange = { viewModel.setFileLogEnabled(it) },
+                )
+            }
+            if (entries.isEmpty()) {
+                Text(
                     L10n.string(L10n.syncLogEmpty),
+                    modifier = Modifier.padding(16.dp),
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize().padding(padding),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                items(entries, key = { it.timestampIso + it.trigger }) { entry ->
-                    SyncLogEntryCard(entry)
+            } else {
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    items(entries, key = { it.timestampIso + it.trigger }) { entry ->
+                        SyncLogEntryCard(entry)
+                    }
                 }
             }
         }

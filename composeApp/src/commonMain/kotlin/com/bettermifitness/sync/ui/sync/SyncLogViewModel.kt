@@ -8,11 +8,12 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 
 /** Sync log screen: observes the stored sync_log_json and parses it into entries. */
 class SyncLogViewModel(
-    syncPreferences: SyncPreferencesPort,
+    private val syncPreferences: SyncPreferencesPort,
 ) : ViewModel() {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -26,4 +27,18 @@ class SyncLogViewModel(
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** File copy of the sync log (default on). Persisted; survives app restart. */
+    val fileLogEnabled: StateFlow<Boolean> = syncPreferences.syncLogFileEnabled
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
+    fun setFileLogEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            try {
+                syncPreferences.setSyncLogFileEnabled(enabled)
+            } catch (e: Exception) {
+                // The toggle just won't stick; the log screen is unaffected.
+            }
+        }
+    }
 }

@@ -170,6 +170,7 @@ object L10n {
     val syncLogSummary get() = MR.strings.sync_log_summary
     val syncLogSkipDetails get() = MR.strings.sync_log_skip_details
     val syncLogDetail get() = MR.strings.sync_log_detail
+    val syncLogFileToggle get() = MR.strings.sync_log_file_toggle
     val homeSyncLog get() = MR.strings.home_sync_log
 
     // Relative time

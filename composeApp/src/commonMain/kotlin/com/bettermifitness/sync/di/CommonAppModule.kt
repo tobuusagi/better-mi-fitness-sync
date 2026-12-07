@@ -16,6 +16,7 @@ import com.bettermifitness.sync.health.HealthPermissionRequester
 import com.bettermifitness.sync.health.HealthSampleWriter
 import com.bettermifitness.sync.health.HealthStore
 import com.bettermifitness.sync.health.HealthWriter
+import com.bettermifitness.sync.sync.SyncLogFileSink
 import com.bettermifitness.sync.sync.SyncLogStore
 import com.bettermifitness.sync.sync.SleepWritebackEnv
 import com.bettermifitness.sync.sync.SyncCoordinator
@@ -55,7 +56,7 @@ fun commonAppModule(): Module = module {
 
     single { HealthRepository(get(), get<HealthStore>()) }
     single<HealthSyncRunner> { get<HealthRepository>() }
-    single { SyncLogStore(get()) }
+    single { SyncLogStore(get(), getOrNull<SyncLogFileSink>()) }
     single {
         SyncCoordinator(
             session = get<SyncSessionPort>(),

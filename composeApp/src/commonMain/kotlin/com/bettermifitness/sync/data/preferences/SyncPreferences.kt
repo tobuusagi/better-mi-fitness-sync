@@ -2,6 +2,7 @@ package com.bettermifitness.sync.data.preferences
 
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -61,6 +62,10 @@ class SyncPreferences(
 
     override val syncLogJson: Flow<String?> = dataStore.data.map {
         it[SYNC_LOG_KEY]
+    }
+
+    override val syncLogFileEnabled: Flow<Boolean> = dataStore.data.map {
+        it[SYNC_LOG_FILE_KEY] ?: true
     }
 
     /**
@@ -124,6 +129,10 @@ class SyncPreferences(
         dataStore.edit { it[SYNC_LOG_KEY] = json }
     }
 
+    override suspend fun setSyncLogFileEnabled(enabled: Boolean) {
+        dataStore.edit { it[SYNC_LOG_FILE_KEY] = enabled }
+    }
+
     suspend fun setAutoSync(enabled: Boolean) {
         dataStore.edit { it[AUTO_SYNC_KEY] = enabled.toString() }
     }
@@ -169,5 +178,6 @@ class SyncPreferences(
         private val ENABLED_METRICS_KEY = stringSetPreferencesKey("enabled_metrics")
         private val SYNC_RANGE_DAYS_KEY = intPreferencesKey("sync_range_days")
         private val SYNC_LOG_KEY = stringPreferencesKey("sync_log_json")
+        private val SYNC_LOG_FILE_KEY = booleanPreferencesKey("sync_log_file_enabled")
     }
 }

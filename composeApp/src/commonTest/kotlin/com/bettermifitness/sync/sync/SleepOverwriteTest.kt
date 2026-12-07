@@ -52,6 +52,9 @@ class SleepOverwriteTest {
         val days = mutableSetOf<Long>()
         override suspend fun reserve(dayStartSeconds: Long) = days.add(dayStartSeconds)
         override suspend fun wasReserved(dayStartSeconds: Long) = dayStartSeconds in days
+        override suspend fun clearReservation(dayStartSeconds: Long) {
+            days.remove(dayStartSeconds)
+        }
     }
 
     /**

@@ -40,6 +40,14 @@ internal object PixelSleepArchive {
                     true
                 }
             }
+            override suspend fun clearReservation(dayStartSeconds: Long) {
+                withContext(Dispatchers.IO) {
+                    lock.withLock {
+                        prefs(context).edit()
+                            .remove("mi_sleep_pilot_v1:$dayStartSeconds:$accountId").commit()
+                    }
+                }
+            }
         }
     }
 

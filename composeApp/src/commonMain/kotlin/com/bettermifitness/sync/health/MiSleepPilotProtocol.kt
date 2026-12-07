@@ -101,7 +101,14 @@ class MiSleepPilotProtocol(
             return if (sameRawRows(ours, candidates)) MiSleepAppendResult.ALREADY_PRESENT
                 else MiSleepAppendResult.UNCONFIRMED
         }
-        if (ledger.wasReserved(plan.dayStartSeconds)) return MiSleepAppendResult.UNCONFIRMED
+        // The cloud holds no rows from this bridge for the day, but the ledger
+        // still has a reservation (e.g. the rows were deleted from the cloud,
+        // or a previous write never landed). The reservation is stale; clear
+        // it so the day can be appended again. The reserve() below re-reserves
+        // this write.
+        if (ledger.wasReserved(plan.dayStartSeconds)) {
+            ledger.clearReservation(plan.dayStartSeconds)
+        }
         // Older releases used the default origin. Never duplicate a matching session
         // or change its identity, including records written before this update.
         val expectedTimes = candidates.map { (it["time"] as JsonPrimitive).longOrNull }.toSet()
