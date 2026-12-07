@@ -199,7 +199,7 @@ class MiDataClient(
                 ((row as? JsonObject)?.get("key") as? JsonPrimitive)?.content == "sleep"
             })
         } else {
-            require((bodyFields["key"] as? JsonPrimitive)?.content == "sleep")
+            require((bodyFields["key"] as? JsonPrimitive)?.content in setOf("sleep", "heart_rate"))
         }
         val request = MiCloudSigner.buildCnHealthForm(method, path, credentials.ssecurity, payload.toString())
         val fields = listOf(
