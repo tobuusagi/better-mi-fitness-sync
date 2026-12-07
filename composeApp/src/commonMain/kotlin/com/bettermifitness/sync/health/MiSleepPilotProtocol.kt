@@ -21,6 +21,14 @@ class MiSleepPilotProtocol(
     private val phoneId: String,
     private val execute: suspend (MiSleepRequest) -> JsonElement,
 ) : MiSleepPilotCloud {
+    /**
+     * Days this protocol instance has reserved through appendKeepingDaily.
+     * A fresh protocol is created per sync run, so a day in this set means
+     * the reservation was made in this run (a write whose reply may have
+     * been lost); a reservation in the persistent ledger but not in this
+     * set is stale (from an earlier run) and may be cleared.
+     */
+    private val reservedThisInstance = mutableSetOf<Long>()
     override suspend fun inspect(plan: MiSleepPilotPlan): MiSleepCloudDay =
         classifyMiSleepPilot(plan, read(plan, false), read(plan, true))
 
@@ -102,11 +110,17 @@ class MiSleepPilotProtocol(
                 else MiSleepAppendResult.UNCONFIRMED
         }
         // The cloud holds no rows from this bridge for the day, but the ledger
-        // still has a reservation (e.g. the rows were deleted from the cloud,
-        // or a previous write never landed). The reservation is stale; clear
-        // it so the day can be appended again. The reserve() below re-reserves
+        // still has a reservation. If this instance reserved the day in this
+        // run, a write was attempted and its reply may have been lost; the
+        // write may have landed, so do not retry and report UNCONFIRMED.
+        // Otherwise the reservation is stale (e.g. the rows were deleted
+        // from the cloud, or a previous write never landed); clear it so
+        // the day can be appended again. The reserve() below re-reserves
         // this write.
         if (ledger.wasReserved(plan.dayStartSeconds)) {
+            if (plan.dayStartSeconds in reservedThisInstance) {
+                return MiSleepAppendResult.UNCONFIRMED
+            }
             ledger.clearReservation(plan.dayStartSeconds)
         }
         // Older releases used the default origin. Never duplicate a matching session
@@ -119,6 +133,7 @@ class MiSleepPilotProtocol(
             }) return MiSleepAppendResult.CONFLICT
 
         if (!ledger.reserve(plan.dayStartSeconds)) return MiSleepAppendResult.UNCONFIRMED
+        reservedThisInstance += plan.dayStartSeconds
         write(plan.copy(raw = candidates), aggregate = false)
         val after = read(plan, false)
         val appended = after.filter { (it["sid"] as? JsonPrimitive)?.content == PIXEL_IMPORT_SOURCE }
