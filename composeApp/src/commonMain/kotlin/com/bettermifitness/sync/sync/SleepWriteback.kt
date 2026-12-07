@@ -323,8 +323,9 @@ suspend fun runSleepWriteback(env: SleepWritebackEnv, isScheduled: Boolean): Sle
                         skipDetails += "${label}无日报"
                     }
                     MiSleepAppendResult.UNCONFIRMED -> {
-                        remaining = nights.size - (index + 1)
-                        break
+                        skippedCount++
+                        skipDetails += "${label}追加未确认"
+                        continue
                     }
                 }
             }
@@ -350,8 +351,9 @@ suspend fun runSleepWriteback(env: SleepWritebackEnv, isScheduled: Boolean): Sle
                         skipDetails += "${label}整写冲突"
                     }
                     MiSleepPilotResult.UNCONFIRMED -> {
-                        remaining = nights.size - (index + 1)
-                        break
+                        skippedCount++
+                        skipDetails += "${label}整写未确认"
+                        continue
                     }
                 }
             }
