@@ -120,6 +120,14 @@
     <string name="sync_nothing_to_sync">Nothing to sync (enable metrics in Settings)</string>
     <string name="sync_all_metrics_synced">All enabled metrics synced</string>
     <string name="sync_health_unavailable">%s is not available.</string>
+    <string name="sync_log_title">Sync log</string>
+    <string name="sync_log_empty">No sync logs yet</string>
+    <string name="sync_log_trigger">Trigger</string>
+    <string name="sync_log_outcome">Sync result</string>
+    <string name="sync_log_summary">Write-back summary</string>
+    <string name="sync_log_skip_details">Skipped details</string>
+    <string name="sync_log_detail">Per-night detail</string>
+    <string name="home_sync_log">Sync log ›</string>
 
     <!-- Metrics -->
     <string name="metric_heart_rate">Heart Rate</string>

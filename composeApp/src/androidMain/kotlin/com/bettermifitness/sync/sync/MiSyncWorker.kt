@@ -37,6 +37,7 @@ class MiSyncWorker(
                 recordAsBackground = true,
                 resetProgress = false,
                 userInitiated = false,
+                logTrigger = "scheduled",
             )
             Log.i(TAG, "background sync finished: $outcome")
             when (outcome) {

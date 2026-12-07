@@ -1,0 +1,372 @@
+package com.bettermifitness.sync.sync
+
+import com.bettermifitness.sync.health.MiSleepAppendResult
+import com.bettermifitness.sync.health.MiSleepPilotLedger
+import com.bettermifitness.sync.health.MiSleepPilotPlan
+import com.bettermifitness.sync.health.MiSleepPilotProtocol
+import com.bettermifitness.sync.health.MiSleepPilotResult
+import com.bettermifitness.sync.health.PixelSleepSession
+import com.bettermifitness.sync.health.miSleepCnDayStart
+import com.bettermifitness.sync.health.planMiSleepPilot
+import com.bettermifitness.sync.health.runMiSleepPilot
+import kotlinx.datetime.Instant
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toLocalDateTime
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlin.time.Clock
+
+data class HeartRateSample(val timeSeconds: Long, val bpm: Int)
+
+/** Opaque handle for the active Mi session. Production wraps the real [MiDataClient]; tests use a fake. */
+interface SleepWritebackHandle {
+    val accountId: String
+    val healthHost: String
+    val phoneId: String
+}
+
+/**
+ * Platform capabilities the write-back loop needs. Implemented on Android
+ * (AndroidSleepWritebackEnv); the coordinator passes null on platforms
+ * without Health Connect / Mi Fitness (iOS).
+ */
+interface SleepWritebackEnv {
+    suspend fun loadArchiveSessions(): List<PixelSleepSession>
+    /** Active Mi session handle, or null when there is no active session. Region is NOT filtered here. */
+    suspend fun activeSession(): SleepWritebackHandle?
+    /** User's sync range in days. May throw when unreadable; the loop falls back to 14. */
+    suspend fun syncRangeDays(): Int
+    suspend fun isPilotConfirmed(accountId: String): Boolean
+    suspend fun confirmPilot(accountId: String)
+    fun pilotLedger(accountId: String): MiSleepPilotLedger
+    suspend fun readHeartRate(startMs: Long, endMs: Long): List<HeartRateSample>
+    suspend fun writeHeartRate(handle: SleepWritebackHandle, rows: List<JsonObject>)
+    suspend fun readCloudHeartRate(handle: SleepWritebackHandle, plan: MiSleepPilotPlan): List<JsonObject>
+    suspend fun isHeartRateBackfilled(accountId: String, dayStartSeconds: Long): Boolean
+    suspend fun markHeartRateBackfilled(accountId: String, dayStartSeconds: Long)
+    /** Clear the local backfill flag when the day's heart-rate rows were deleted (overwrite). */
+    suspend fun clearHeartRateBackfilled(accountId: String, dayStartSeconds: Long)
+    /** Cloud protocol for this handle (FakeServer protocol in tests). */
+    fun sleepProtocol(handle: SleepWritebackHandle): MiSleepPilotProtocol
+}
+
+data class SleepWritebackSummary(
+    val windowDays: Int,
+    val newCount: Int,
+    val existingCount: Int,
+    val skippedCount: Int,
+    val hrCount: Int,
+    val hrFailedCount: Int,
+    val remaining: Int,
+    val skipDetails: List<String>,
+    val detail: String,
+    val autoConfirmed: Boolean,
+    val skipReason: String?,
+) {
+    fun summaryText(): String {
+        if (skipReason != null) return "睡眠回写未运行：$skipReason。"
+        val base = "睡眠回写：最近 $windowDays 天，新写 $newCount 晚，已有 $existingCount 晚，" +
+            "跳过 $skippedCount 晚，心率已写 $hrCount 晚，还剩 $remaining 晚。"
+        val confirmPart = if (autoConfirmed) "已按云端已有记录确认试点。" else ""
+        val skipPart = if (skipDetails.isEmpty()) "" else {
+            val shown = skipDetails.take(6)
+            val extra = skippedCount - shown.size
+            "跳过：" + shown.joinToString("；") + if (extra > 0) "；等 $extra 晚。" else "。"
+        }
+        return base + confirmPart + skipPart
+    }
+}
+
+/** One heart-rate sample as a Xiaomi raw row. Same shape as the verified Mac HR channel. */
+internal fun miVitalRow(timeSeconds: Long, bpm: Int): JsonObject = buildJsonObject {
+    put("key", "heart_rate")
+    put("time", timeSeconds)
+    put("value", buildJsonObject {
+        put("time", timeSeconds)
+        put("bpm", bpm)
+        put("timezone", 32)
+    }.toString())
+    put("zone_offset", 28_800)
+    put("zone_name", "Asia/Shanghai")
+    put("sid", com.bettermifitness.sync.health.PIXEL_IMPORT_SOURCE)
+    put("deleted", false)
+}
+
+internal fun sleepDayLabel(dayStartSeconds: Long): String {
+    val date = Instant.fromEpochSeconds(dayStartSeconds)
+        .toLocalDateTime(TimeZone.of("Asia/Shanghai")).date
+    return "${date.monthNumber.toString().padStart(2, '0')}-${date.dayOfMonth.toString().padStart(2, '0')}"
+}
+
+private fun diagnoseNight(
+    plan: MiSleepPilotPlan,
+    detail: com.bettermifitness.sync.health.MiSleepPilotLandedDetail,
+): String {
+    val label = sleepDayLabel(plan.dayStartSeconds)
+    val daily = if (detail.dailyMatches) "符合" else "不符"
+    val sids = detail.sids.joinToString(",")
+    return when {
+        detail.hasWatchRows -> "$label:WATCH sid=${detail.watchSids.joinToString(",")}"
+        detail.landed -> "$label:已有 云端${detail.cloudRowCount}行 sid=$sids 指纹${detail.fingerprintMatches}/${detail.fingerprintTotal} 日报$daily"
+        detail.cloudRowCount == 0 && !detail.hasDaily -> "$label:EMPTY"
+        else -> "$label:OTHER 云端${detail.cloudRowCount}行 sid=$sids 指纹${detail.fingerprintMatches}/${detail.fingerprintTotal} 日报$daily"
+    }
+}
+
+/**
+ * Write this night's heart rate after its sleep was verified.
+ * Returns true when it actually wrote rows, false when skipped
+ * (already backfilled, or no usable samples). Throws when the write fails.
+ */
+private suspend fun backfillHeartRate(
+    env: SleepWritebackEnv,
+    handle: SleepWritebackHandle,
+    accountId: String,
+    plan: MiSleepPilotPlan,
+    sessions: List<PixelSleepSession>,
+): Boolean {
+    val day = plan.dayStartSeconds
+    val alreadyFlagged = try {
+        env.isHeartRateBackfilled(accountId, day)
+    } catch (e: Exception) {
+        false
+    }
+    if (alreadyFlagged) return false
+    val startMs = sessions.minOf { it.startMs }
+    val endMs = sessions.maxOf { it.endMs }
+    val startSeconds = startMs / 1_000
+    val endSeconds = endMs / 1_000
+    val cloudRows = try {
+        env.readCloudHeartRate(handle, plan)
+    } catch (e: Exception) {
+        emptyList()
+    }
+    val alreadyInCloud = cloudRows.any { row ->
+        val sid = (row["sid"] as? JsonPrimitive)?.content
+        val time = (row["time"] as? JsonPrimitive)?.longOrNull
+        sid == com.bettermifitness.sync.health.PIXEL_IMPORT_SOURCE &&
+            time != null && time in startSeconds..endSeconds
+    }
+    if (alreadyInCloud) {
+        try {
+            env.markHeartRateBackfilled(accountId, day)
+        } catch (e: Exception) {
+        }
+        return false
+    }
+    val samples = env.readHeartRate(startMs, endMs)
+        .filter { it.bpm in 20..250 }
+        .sortedBy { it.timeSeconds }
+        .distinctBy { it.timeSeconds }
+    if (samples.isEmpty()) return false
+    val rows = samples.map { miVitalRow(it.timeSeconds, it.bpm) }
+    env.writeHeartRate(handle, rows)
+    try {
+        env.markHeartRateBackfilled(accountId, day)
+    } catch (e: Exception) {
+    }
+    return true
+}
+
+/**
+ * Backfill Pixel Watch sleep (+ heart rate) into Xiaomi cloud for the whole
+ * sync window, newest night first. Never touches the normal Mi -> Health
+ * Connect sync; a write-back failure never changes the sync outcome.
+ */
+suspend fun runSleepWriteback(env: SleepWritebackEnv, isScheduled: Boolean): SleepWritebackSummary {
+    val maxNew = if (isScheduled) 3 else 5
+    val windowDays = try {
+        val configured = env.syncRangeDays()
+        when {
+            configured <= 0 -> 14
+            configured > 30 -> 30
+            else -> configured
+        }
+    } catch (e: Exception) {
+        14
+    }
+    fun skipped(reason: String) = SleepWritebackSummary(
+        windowDays = windowDays,
+        newCount = 0,
+        existingCount = 0,
+        skippedCount = 0,
+        hrCount = 0,
+        hrFailedCount = 0,
+        remaining = 0,
+        skipDetails = emptyList(),
+        detail = "",
+        autoConfirmed = false,
+        skipReason = reason,
+    )
+    val handle = try {
+        env.activeSession()
+    } catch (e: Exception) {
+        null
+    } ?: return skipped("未登录")
+    if (handle.healthHost != "hlth.io.mi.com") return skipped("非中国区账号")
+    val accountId = handle.accountId
+    val sessions = try {
+        env.loadArchiveSessions()
+    } catch (e: Exception) {
+        return skipped("error")
+    }
+    val todayStart = miSleepCnDayStart(Clock.System.now().epochSeconds)
+    val nights = (0 until windowDays).mapNotNull { offset ->
+        val day = todayStart - offset * 86_400L
+        val daySessions = sessions.filter { miSleepCnDayStart(it.endMs / 1_000) == day }
+        if (daySessions.isEmpty()) return@mapNotNull null
+        val plan = planMiSleepPilot(day, daySessions) ?: return@mapNotNull null
+        plan to daySessions
+    }
+    val cloud = env.sleepProtocol(handle)
+    val ledger = env.pilotLedger(accountId)
+    var autoConfirmed = false
+    var confirmNote = ""
+    var confirmed = try {
+        env.isPilotConfirmed(accountId)
+    } catch (e: Exception) {
+        false
+    }
+    if (!confirmed) {
+        for ((plan, _) in nights) {
+            val detail = try {
+                cloud.inspectPilotLanded(plan)
+            } catch (e: Exception) {
+                null
+            } ?: continue
+            if (!detail.landed) continue
+            val method = when {
+                detail.fingerprintMatches == detail.fingerprintTotal && detail.fingerprintTotal > 0 ->
+                    "按会话指纹匹配"
+                com.bettermifitness.sync.health.PIXEL_IMPORT_SOURCE in detail.sids -> "按 S4 来源行"
+                "default" in detail.sids -> "按旧试点记录"
+                else -> "按云端已有记录"
+            }
+            try {
+                env.confirmPilot(accountId)
+                confirmed = true
+                autoConfirmed = true
+                confirmNote = "自动确认：$method（${sleepDayLabel(plan.dayStartSeconds)}）"
+            } catch (e: Exception) {
+                // Confirmation write failed; stay unconfirmed.
+            }
+            break
+        }
+    }
+    if (!confirmed) return skipped("试点未确认")
+    var newCount = 0
+    var existingCount = 0
+    var skippedCount = 0
+    var hrCount = 0
+    var hrFailedCount = 0
+    var remaining = 0
+    val skipDetails = mutableListOf<String>()
+    val detailLines = mutableListOf<String>()
+    if (confirmNote.isNotEmpty()) detailLines += confirmNote
+    for ((index, pair) in nights.withIndex()) {
+        if (newCount >= maxNew) {
+            remaining = nights.size - index
+            break
+        }
+        val (plan, daySessions) = pair
+        val label = sleepDayLabel(plan.dayStartSeconds)
+        val detail = try {
+            cloud.inspectPilotLanded(plan)
+        } catch (e: Exception) {
+            skippedCount++
+            detailLines += "$label:读云端失败"
+            continue
+        }
+        detailLines += diagnoseNight(plan, detail)
+        suspend fun backfill() {
+            try {
+                if (backfillHeartRate(env, handle, accountId, plan, daySessions)) hrCount++
+            } catch (e: Exception) {
+                hrFailedCount++
+            }
+        }
+        when {
+            detail.landed -> {
+                existingCount++
+                backfill()
+            }
+            detail.hasWatchRows -> {
+                skippedCount++
+                skipDetails += "$label已有手表睡眠数据 sid=${detail.watchSids.joinToString(",")}"
+            }
+            detail.hasDaily -> {
+                val result = try {
+                    cloud.appendKeepingDaily(plan, ledger)
+                } catch (e: Exception) {
+                    skippedCount++
+                    skipDetails += "$label追加失败"
+                    continue
+                }
+                when (result) {
+                    MiSleepAppendResult.VERIFIED -> {
+                        newCount++
+                        backfill()
+                    }
+                    MiSleepAppendResult.ALREADY_PRESENT -> {
+                        existingCount++
+                        backfill()
+                    }
+                    MiSleepAppendResult.CONFLICT -> {
+                        skippedCount++
+                        skipDetails += "$label追加冲突"
+                    }
+                    MiSleepAppendResult.NO_EXISTING_REPORT -> {
+                        skippedCount++
+                        skipDetails += "$label无日报"
+                    }
+                    MiSleepAppendResult.UNCONFIRMED -> {
+                        remaining = nights.size - (index + 1)
+                        break
+                    }
+                }
+            }
+            else -> {
+                val result = try {
+                    runMiSleepPilot(plan, cloud, ledger)
+                } catch (e: Exception) {
+                    skippedCount++
+                    skipDetails += "$label整写失败"
+                    continue
+                }
+                when (result) {
+                    MiSleepPilotResult.VERIFIED -> {
+                        newCount++
+                        backfill()
+                    }
+                    MiSleepPilotResult.ALREADY_PRESENT -> {
+                        existingCount++
+                        backfill()
+                    }
+                    MiSleepPilotResult.CONFLICT -> {
+                        skippedCount++
+                        skipDetails += "$label整写冲突"
+                    }
+                    MiSleepPilotResult.UNCONFIRMED -> {
+                        remaining = nights.size - (index + 1)
+                        break
+                    }
+                }
+            }
+        }
+    }
+    return SleepWritebackSummary(
+        windowDays = windowDays,
+        newCount = newCount,
+        existingCount = existingCount,
+        skippedCount = skippedCount,
+        hrCount = hrCount,
+        hrFailedCount = hrFailedCount,
+        remaining = remaining,
+        skipDetails = skipDetails.take(6),
+        detail = detailLines.joinToString("\n"),
+        autoConfirmed = autoConfirmed,
+        skipReason = null,
+    )
+}

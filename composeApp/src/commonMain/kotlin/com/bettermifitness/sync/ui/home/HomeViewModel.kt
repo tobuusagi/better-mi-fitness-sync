@@ -229,6 +229,7 @@ class HomeViewModel(
                 requestHealthPermissions = true,
                 resetProgress = true,
                 userInitiated = true,
+                logTrigger = "home",
             )
         }
     }

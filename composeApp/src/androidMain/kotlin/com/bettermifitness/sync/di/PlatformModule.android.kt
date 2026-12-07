@@ -5,6 +5,8 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import com.bettermifitness.sync.health.HealthWriter
+import com.bettermifitness.sync.sync.AndroidSleepWritebackEnv
+import com.bettermifitness.sync.sync.SleepWritebackEnv
 import okio.Path.Companion.toPath
 import org.koin.core.module.Module
 import org.koin.dsl.module
@@ -31,4 +33,5 @@ actual fun platformModule(): Module = module {
         )
     }
     single { HealthWriter(appContext) }
+    single<SleepWritebackEnv> { AndroidSleepWritebackEnv(androidAppContext(), get(), get()) }
 }

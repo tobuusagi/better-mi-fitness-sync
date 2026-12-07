@@ -24,6 +24,60 @@ internal class MiSleepPilotProtocol(
     override suspend fun inspect(plan: MiSleepPilotPlan): MiSleepCloudDay =
         classifyMiSleepPilot(plan, read(plan, false), read(plan, true))
 
+    /** Read-only check whether this pilot's own write already landed. Never writes or reserves. */
+    suspend fun inspectPilotLanded(plan: MiSleepPilotPlan): MiSleepPilotLandedDetail {
+        val raw = read(plan, false)
+        val reports = read(plan, true)
+        val sids = raw.mapNotNull { (it["sid"] as? JsonPrimitive)?.content }.distinct()
+        val watchSids = sids.filter { isWatchSid(it) }
+        val planFingerprints = plan.raw.map { miSleepRowFingerprint(it) }.toSet()
+        val fingerprintMatches = planFingerprints.count { fp ->
+            raw.any { miSleepRowFingerprint(it) == fp }
+        }
+        val dailyMatches = reports.any { report ->
+            report.valueObject() == plan.daily.valueObject() &&
+                (report["tag"] as? JsonPrimitive)?.content == "daily_report"
+        }
+        val landed = (fingerprintMatches == plan.raw.size && plan.raw.isNotEmpty()) ||
+            PIXEL_IMPORT_SOURCE in sids || "default" in sids
+        return MiSleepPilotLandedDetail(
+            landed = landed,
+            cloudRowCount = raw.size,
+            sids = sids,
+            fingerprintMatches = fingerprintMatches,
+            fingerprintTotal = plan.raw.size,
+            dailyMatches = dailyMatches,
+            hasWatchRows = watchSids.isNotEmpty(),
+            watchSids = watchSids,
+            hasDaily = reports.isNotEmpty(),
+        )
+    }
+
+    /** Read this day's heart_rate rows (key heart_rate). Used only to tell if HR was backfilled. */
+    suspend fun readHeartRateRows(plan: MiSleepPilotPlan): List<JsonObject> =
+        read(plan, aggregate = false, key = "heart_rate")
+
+    /** Read this day's raw sleep rows. Never writes. */
+    suspend fun readSleepRows(plan: MiSleepPilotPlan): List<JsonObject> = read(plan, false)
+
+    /** Read this day's daily reports. Never writes. */
+    suspend fun readDailyRows(plan: MiSleepPilotPlan): List<JsonObject> = read(plan, true)
+
+    /**
+     * Read heart_rate rows in an explicit window. A night spans midnight, so the
+     * day window is not enough to find every heart-rate row of one night.
+     * Never writes.
+     */
+    suspend fun readHeartRateRowsInWindow(startSeconds: Long, endSeconds: Long): List<JsonObject> =
+        readWindowed(
+            key = "heart_rate",
+            aggregate = false,
+            queryStart = startSeconds - 1,
+            queryEnd = endSeconds,
+            filterStart = startSeconds,
+            filterEnd = endSeconds,
+        )
+
     /** Read both cloud shapes for a single day. This path never writes or reserves it. */
     suspend fun previewDailyMerge(plan: MiSleepPilotPlan): MiSleepReportPreview =
         buildMiSleepReportPreview(plan, read(plan, false), read(plan, true))
@@ -102,8 +156,10 @@ internal class MiSleepPilotProtocol(
             return MiSleepDailyMergeResult.CHANGED
         assertSameAccount()
         // Send the normal aggregate envelope only. Never echo server-managed row metadata back.
-        val fields = setOf("key", "time", "value", "zone_offset", "zone_name", "tag")
-        write(plan.copy(daily = JsonObject(candidate.filterKeys { it in fields })), aggregate = true)
+        // Stamp the S4 source on the daily write as well.
+        val fields = setOf("key", "time", "value", "zone_offset", "zone_name", "tag", "sid")
+        val stamped = JsonObject(candidate + ("sid" to JsonPrimitive(PIXEL_IMPORT_SOURCE)))
+        write(plan.copy(daily = JsonObject(stamped.filterKeys { it in fields })), aggregate = true)
         val after = read(plan, true).singleOrNull()
         val rawAfter = read(plan, false)
         assertSameAccount()
@@ -116,12 +172,47 @@ internal class MiSleepPilotProtocol(
     override suspend fun writeRaw(plan: MiSleepPilotPlan) = write(plan, false)
     override suspend fun writeDaily(plan: MiSleepPilotPlan) = write(plan, true)
 
+    /**
+     * Post arbitrary rows (tombstones and the replacement rows of a per-day
+     * overwrite) through the same endpoint the normal writes use. The caller
+     * owns the row contents; a non-zero reply throws.
+     */
+    suspend fun postRows(rows: List<JsonObject>, aggregate: Boolean) {
+        val path = if (aggregate) "up_aggregated_fitness_data" else "up_fitness_data"
+        requireSuccess(
+            execute(
+                MiSleepRequest(
+                    MiSleepRequest.Method.POST,
+                    "/app/v1/data/$path",
+                    mapOf("phone_id" to phoneId, "data_list" to rows),
+                ),
+            ),
+        )
+    }
+
     private suspend fun write(plan: MiSleepPilotPlan, aggregate: Boolean) {
         val path = if (aggregate) "up_aggregated_fitness_data" else "up_fitness_data"
         requireSuccess(execute(MiSleepRequest(MiSleepRequest.Method.POST, "/app/v1/data/$path", plan.payload(phoneId, aggregate))))
     }
 
-    private suspend fun read(plan: MiSleepPilotPlan, aggregate: Boolean): List<JsonObject> {
+    private suspend fun read(plan: MiSleepPilotPlan, aggregate: Boolean, key: String = "sleep"): List<JsonObject> =
+        readWindowed(
+            key = key,
+            aggregate = aggregate,
+            queryStart = plan.dayStartSeconds - 1,
+            queryEnd = plan.dayStartSeconds + 86_400,
+            filterStart = plan.dayStartSeconds,
+            filterEnd = plan.dayStartSeconds + 86_400,
+        )
+
+    private suspend fun readWindowed(
+        key: String,
+        aggregate: Boolean,
+        queryStart: Long,
+        queryEnd: Long,
+        filterStart: Long,
+        filterEnd: Long,
+    ): List<JsonObject> {
         val rows = mutableListOf<JsonObject>()
         val seen = mutableSetOf<String>()
         var cursor: String? = null
@@ -129,9 +220,9 @@ internal class MiSleepPilotProtocol(
         val method = if (aggregate) MiSleepRequest.Method.GET else MiSleepRequest.Method.POST
         repeat(50) {
             val query = buildMap<String, Any> {
-                put("key", "sleep")
-                put("start_time", plan.dayStartSeconds - 1)
-                put("end_time", plan.dayStartSeconds + 86_400)
+                put("key", key)
+                put("start_time", queryStart)
+                put("end_time", queryEnd)
                 put("reverse", true)
                 put("limit", 50)
                 if (aggregate) put("tag", "daily_report")
@@ -143,8 +234,8 @@ internal class MiSleepPilotProtocol(
             for (element in page) {
                 val row = element as? JsonObject ?: error("Sleep read returned an invalid row")
                 val time = (row["time"] as? JsonPrimitive)?.longOrNull ?: error("Sleep read missing row time")
-                check((row["key"] as? JsonPrimitive)?.content == "sleep") { "Sleep read returned a different metric" }
-                if (time in plan.dayStartSeconds until plan.dayStartSeconds + 86_400) rows += row
+                check((row["key"] as? JsonPrimitive)?.content == key) { "Sleep read returned a different metric" }
+                if (time in filterStart until filterEnd) rows += row
             }
             val more = (result["has_more"] as? JsonPrimitive)?.booleanOrNull
                 ?: error("Sleep read did not confirm pagination state")
@@ -166,8 +257,55 @@ internal class MiSleepPilotProtocol(
 
 
 // A provenance label for the import app, not an identifier of a registered Xiaomi device.
-internal const val PIXEL_IMPORT_SOURCE = "google_health_pixel_import"
+internal const val PIXEL_IMPORT_SOURCE = "957829883"
 internal enum class MiSleepAppendResult { VERIFIED, ALREADY_PRESENT, NO_EXISTING_REPORT, CONFLICT, UNCONFIRMED }
+
+/** A numeric sid is a real Xiaomi watch (900… / 957…); gen-prefixed and import labels are not. */
+internal fun isWatchSid(sid: String?): Boolean =
+    sid != null && (sid.startsWith("900") || sid.startsWith("957"))
+
+internal data class MiSleepPilotLandedDetail(
+    val landed: Boolean,
+    val cloudRowCount: Int,
+    val sids: List<String>,
+    val fingerprintMatches: Int,
+    val fingerprintTotal: Int,
+    val dailyMatches: Boolean,
+    val hasWatchRows: Boolean,
+    val watchSids: List<String>,
+    val hasDaily: Boolean,
+)
+
+/**
+ * Session fingerprint: key, wake time, zone offset and the parsed session detail
+ * (bedtime, wake_up_time, bed/wake timestamps, awake count, per-segment
+ * start/end/state). Sid and daily report are deliberately NOT part of it,
+ * so a pilot write is recognised even if the daily drifted or the sid differs.
+ */
+internal fun miSleepRowFingerprint(row: JsonObject): String {
+    val value = row.valueObject()
+    val key = (row["key"] as? JsonPrimitive)?.content ?: ""
+    val time = (row["time"] as? JsonPrimitive)?.longOrNull ?: 0L
+    val zone = (row["zone_offset"] as? JsonPrimitive)?.longOrNull ?: 0L
+    fun num(obj: JsonObject?, k: String) = (obj?.get(k) as? JsonPrimitive)?.longOrNull
+    val items = (value?.get("items") as? JsonArray)
+        ?.mapNotNull { it as? JsonObject }
+        ?.map { item ->
+            listOf(
+                num(item, "start_time"),
+                num(item, "end_time"),
+                (item["state"] as? JsonPrimitive)?.intOrNull,
+            )
+        }
+        ?.sortedBy { it.toString() }
+        ?: emptyList()
+    return listOf(
+        key, time, zone,
+        num(value, "bedtime"), num(value, "wake_up_time"),
+        num(value, "bed_timestamp"), num(value, "out_bed_timestamp"),
+        num(value, "awake_count"), items,
+    ).toString()
+}
 
 private fun isDeleted(row: JsonObject) = (row["deleted"] as? JsonPrimitive)?.content == "true"
 

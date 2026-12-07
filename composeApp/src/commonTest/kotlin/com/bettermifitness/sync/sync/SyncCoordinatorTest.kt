@@ -281,6 +281,7 @@ class SyncCoordinatorTest {
         override val autoSync = MutableStateFlow(autoSync)
         override val enabledMetrics = MutableStateFlow(enabled)
         override val syncRangeDays = MutableStateFlow(rangeDays)
+        override val syncLogJson: Flow<String?> = MutableStateFlow(null)
         var lastStatus: String? = null
         var lastMessage: String? = null
         var lastBgStatus: String? = null
@@ -288,6 +289,7 @@ class SyncCoordinatorTest {
 
         override suspend fun updateLastSync(timestamp: String) = Unit
         override suspend fun updateLastBackgroundSync(timestamp: String) = Unit
+        override suspend fun updateSyncLogJson(json: String) = Unit
         override suspend fun updateLastSyncOutcome(status: String, message: String?) {
             lastStatus = status
             lastMessage = message

@@ -163,6 +163,14 @@ object L10n {
     val syncNothingToSync get() = MR.strings.sync_nothing_to_sync
     val syncAllMetricsSynced get() = MR.strings.sync_all_metrics_synced
     val syncHealthUnavailable get() = MR.strings.sync_health_unavailable
+    val syncLogTitle get() = MR.strings.sync_log_title
+    val syncLogEmpty get() = MR.strings.sync_log_empty
+    val syncLogTrigger get() = MR.strings.sync_log_trigger
+    val syncLogOutcome get() = MR.strings.sync_log_outcome
+    val syncLogSummary get() = MR.strings.sync_log_summary
+    val syncLogSkipDetails get() = MR.strings.sync_log_skip_details
+    val syncLogDetail get() = MR.strings.sync_log_detail
+    val homeSyncLog get() = MR.strings.home_sync_log
 
     // Relative time
     val timeJustNow get() = MR.strings.time_just_now

@@ -59,6 +59,10 @@ class SyncPreferences(
         it[SYNC_RANGE_DAYS_KEY] ?: 7
     }
 
+    override val syncLogJson: Flow<String?> = dataStore.data.map {
+        it[SYNC_LOG_KEY]
+    }
+
     /**
      * Hot snapshot shared by all screens: single DataStore subscription for the
      * whole process. Started eagerly so the first emission lands before screens
@@ -116,6 +120,10 @@ class SyncPreferences(
         }
     }
 
+    override suspend fun updateSyncLogJson(json: String) {
+        dataStore.edit { it[SYNC_LOG_KEY] = json }
+    }
+
     suspend fun setAutoSync(enabled: Boolean) {
         dataStore.edit { it[AUTO_SYNC_KEY] = enabled.toString() }
     }
@@ -160,5 +168,6 @@ class SyncPreferences(
         private val AUTO_SYNC_KEY = stringPreferencesKey("auto_sync")
         private val ENABLED_METRICS_KEY = stringSetPreferencesKey("enabled_metrics")
         private val SYNC_RANGE_DAYS_KEY = intPreferencesKey("sync_range_days")
+        private val SYNC_LOG_KEY = stringPreferencesKey("sync_log_json")
     }
 }

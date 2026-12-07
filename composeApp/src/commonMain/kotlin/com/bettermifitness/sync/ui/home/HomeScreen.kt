@@ -63,6 +63,7 @@ fun HomeScreen(
     onSettingsClick: () -> Unit,
     onLogout: () -> Unit,
     onSleepSyncClick: (() -> Unit)? = null,
+    onSyncLogClick: (() -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsState()
 
@@ -170,7 +171,7 @@ fun HomeScreen(
                 onSyncOptionsClick = onSettingsClick,
             )
 
-            ActivitySection(state = state)
+            ActivitySection(state = state, onSyncLogClick = onSyncLogClick)
         }
     }
 }
@@ -430,7 +431,7 @@ private fun SetupRow(
 }
 
 @Composable
-private fun ActivitySection(state: HomeUiState) {
+private fun ActivitySection(state: HomeUiState, onSyncLogClick: (() -> Unit)? = null) {
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -457,6 +458,22 @@ private fun ActivitySection(state: HomeUiState) {
                         MaterialTheme.colorScheme.onSurfaceVariant
                     },
                 )
+                if (onSyncLogClick != null) {
+                    HorizontalDivider(Modifier.padding(start = 14.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onSyncLogClick)
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            L10n.string(L10n.homeSyncLog),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
             }
         }
     }

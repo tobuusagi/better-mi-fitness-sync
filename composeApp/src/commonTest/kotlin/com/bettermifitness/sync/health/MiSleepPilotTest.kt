@@ -125,9 +125,132 @@ class MiSleepPilotTest {
     }
 
     @Test fun appendWithLegacySameEndDoesNotSend() = runBlocking {
-        val server = FakeServer().apply { raw += plan.raw; daily += plan.daily }
+        val legacy = JsonObject(plan.raw.single() + ("sid" to JsonPrimitive("default")))
+        val server = FakeServer().apply { raw += legacy; daily += plan.daily }
         assertEquals(MiSleepAppendResult.CONFLICT, server.protocol.appendKeepingDaily(plan, MemoryLedger()))
         assertTrue(server.writes.isEmpty())
+    }
+
+    @Test fun pilotRowsStampS4Source() {
+        assertEquals("957829883", plan.raw.single().getValue("sid").jsonPrimitive.content)
+        assertEquals("957829883", plan.daily.getValue("sid").jsonPrimitive.content)
+        assertEquals(PIXEL_IMPORT_SOURCE, plan.raw.single().getValue("sid").jsonPrimitive.content)
+        assertEquals(PIXEL_IMPORT_SOURCE, plan.daily.getValue("sid").jsonPrimitive.content)
+    }
+
+    @Test fun postRowsAndDayReadsRoundTrip() = runBlocking {
+        val server = FakeServer().apply { raw += plan.raw; daily += plan.daily }
+        assertEquals(listOf(plan.raw.single()), server.protocol.readSleepRows(plan))
+        assertEquals(listOf(plan.daily), server.protocol.readDailyRows(plan))
+        val tombstone = JsonObject(plan.raw.single() + ("deleted" to JsonPrimitive(true)))
+        server.protocol.postRows(listOf(tombstone), aggregate = false)
+        assertEquals(listOf("up_fitness_data"), server.writes)
+        assertEquals(listOf(plan.raw.single(), tombstone), server.raw)
+        server.protocol.postRows(listOf(plan.daily), aggregate = true)
+        assertEquals(listOf("up_fitness_data", "up_aggregated_fitness_data"), server.writes)
+        assertEquals(2, server.daily.size)
+    }
+
+    @Test fun lightAndDeepStagesMapToCorrectMiStates() {
+        // HC stage codes (Android API): LIGHT=4, DEEP=5, REM=6, AWAKE=1.
+        // Mi segment states: DEEP=2, LIGHT=3, REM=4, AWAKE=5.
+        // Unequal lengths so the totals distinguish deep from light too.
+        val mixed = PixelSleepSession(
+            FITBIT_SOURCE_PACKAGE, start, end, 28_800, 28_800,
+            listOf(
+                PixelSleepStage(start, start + 1_800_000, 4),
+                PixelSleepStage(start + 1_800_000, start + 9_000_000, 5),
+                PixelSleepStage(start + 9_000_000, start + 10_200_000, 6),
+                PixelSleepStage(start + 10_200_000, end, 1),
+            ), end,
+        )
+        val mixedPlan = assertNotNull(planMiSleepPilot(day, listOf(mixed)))
+        val rawValue = Json.parseToJsonElement(
+            mixedPlan.raw.single().getValue("value").jsonPrimitive.content,
+        ).jsonObject
+        assertEquals(
+            listOf(3, 2, 4, 5),
+            rawValue.getValue("items").jsonArray.map { it.jsonObject.getValue("state").jsonPrimitive.int },
+        )
+        assertEquals(120L, rawValue.getValue("sleep_deep_duration").jsonPrimitive.long)
+        assertEquals(30L, rawValue.getValue("sleep_light_duration").jsonPrimitive.long)
+        assertEquals(20L, rawValue.getValue("sleep_rem_duration").jsonPrimitive.long)
+        assertEquals(10L, rawValue.getValue("sleep_awake_duration").jsonPrimitive.long)
+        val dailyValue = Json.parseToJsonElement(
+            mixedPlan.daily.getValue("value").jsonPrimitive.content,
+        ).jsonObject
+        assertEquals(120L, dailyValue.getValue("sleep_deep_duration").jsonPrimitive.long)
+        assertEquals(30L, dailyValue.getValue("sleep_light_duration").jsonPrimitive.long)
+        assertEquals(20L, dailyValue.getValue("sleep_rem_duration").jsonPrimitive.long)
+        assertEquals(10L, dailyValue.getValue("sleep_awake_duration").jsonPrimitive.long)
+    }
+
+    @Test fun isWatchSidMatchesNumericWatchPrefixesOnly() {
+        assertTrue(isWatchSid("900613507"))
+        assertTrue(isWatchSid("957829883"))
+        assertTrue(isWatchSid("900000000"))
+        assertTrue(!isWatchSid("hlth.gen_108799103870997"))
+        assertTrue(!isWatchSid("google_health_pixel_import"))
+        assertTrue(!isWatchSid("default"))
+        assertTrue(!isWatchSid(null))
+        assertTrue(!isWatchSid(""))
+    }
+
+    @Test fun landedByFingerprintIgnoresSidAndDaily() = runBlocking {
+        val otherSid = JsonObject(plan.raw.single() + ("sid" to JsonPrimitive("phone")))
+        val server = FakeServer().apply {
+            raw += otherSid
+            daily += JsonObject(plan.daily + ("value" to JsonPrimitive("{}")))
+        }
+        val detail = server.protocol.inspectPilotLanded(plan)
+        assertTrue(detail.landed)
+        assertEquals(1, detail.fingerprintMatches)
+        assertEquals(1, detail.fingerprintTotal)
+        assertTrue(!detail.dailyMatches)
+    }
+
+    @Test fun landedByS4RowEvenWithoutFingerprintMatch() = runBlocking {
+        val s4Other = JsonObject(
+            plan.raw.single() + ("sid" to JsonPrimitive("957829883"), "time" to JsonPrimitive(day + 3_600)),
+        )
+        val server = FakeServer().apply { raw += s4Other }
+        val detail = server.protocol.inspectPilotLanded(plan)
+        assertTrue(detail.landed)
+        assertEquals(0, detail.fingerprintMatches)
+    }
+
+    @Test fun landedByLegacyDefaultRowEvenWithoutFingerprintMatch() = runBlocking {
+        val legacyOther = JsonObject(
+            plan.raw.single() + ("sid" to JsonPrimitive("default"), "time" to JsonPrimitive(day + 3_600)),
+        )
+        val server = FakeServer().apply { raw += legacyOther }
+        val detail = server.protocol.inspectPilotLanded(plan)
+        assertTrue(detail.landed)
+        assertEquals(0, detail.fingerprintMatches)
+    }
+
+    @Test fun realWatchRowIsSkippedNotLanded() = runBlocking {
+        val watch = JsonObject(
+            plan.raw.single() + ("sid" to JsonPrimitive("900613507"), "time" to JsonPrimitive(day + 3_600)),
+        )
+        val server = FakeServer().apply { raw += watch }
+        val detail = server.protocol.inspectPilotLanded(plan)
+        assertTrue(detail.hasWatchRows)
+        assertEquals(listOf("900613507"), detail.watchSids)
+        assertTrue(!detail.landed)
+        assertEquals(0, detail.fingerprintMatches)
+    }
+
+    @Test fun vitalRowUsesHeartRateKeyAndS4Source() {
+        val row = com.bettermifitness.sync.sync.miVitalRow(1_700_000_000L, 62)
+        assertEquals("heart_rate", row.getValue("key").jsonPrimitive.content)
+        assertEquals("1700000000", row.getValue("time").jsonPrimitive.content)
+        assertEquals("957829883", row.getValue("sid").jsonPrimitive.content)
+        assertEquals("28800", row.getValue("zone_offset").jsonPrimitive.content)
+        val value = Json.parseToJsonElement(row.getValue("value").jsonPrimitive.content).jsonObject
+        assertEquals("1700000000", value.getValue("time").jsonPrimitive.content)
+        assertEquals("62", value.getValue("bpm").jsonPrimitive.content)
+        assertEquals("32", value.getValue("timezone").jsonPrimitive.content)
     }
 
     @Test fun appendDoesNotSendIfANoExistingReportAndDoesNotResendOnUncertainReply() = runBlocking {

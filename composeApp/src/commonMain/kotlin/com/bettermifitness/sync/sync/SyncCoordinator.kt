@@ -31,6 +31,8 @@ class SyncCoordinator(
     private val healthAvailability: HealthAvailability,
     private val healthPermissions: HealthPermissionRequester,
     private val repository: HealthSyncRunner,
+    private val writebackEnv: SleepWritebackEnv? = null,
+    private val syncLogStore: SyncLogStore? = null,
 ) {
     constructor(
         session: SyncSessionPort,
@@ -71,6 +73,7 @@ class SyncCoordinator(
         recordAsBackground: Boolean = false,
         resetProgress: Boolean = false,
         userInitiated: Boolean = true,
+        logTrigger: String = "manual",
     ): SyncOutcome {
         if (!runMutex.tryLock()) {
             return SyncOutcome.AlreadyRunning
@@ -89,12 +92,120 @@ class SyncCoordinator(
             if (outcome !is SyncOutcome.AlreadyRunning) {
                 recordOutcome(outcome, recordAsBackground)
                 lastOutcome.value = outcome
+                recordSyncLog(outcome, logTrigger, recordAsBackground)
             }
             return outcome
         } finally {
             isRunning.value = false
             runMutex.unlock()
         }
+    }
+
+    /**
+     * Run the Pixel sleep write-back (when the normal sync actually ran) and
+     * append one log entry. Never changes the outcome and never throws.
+     */
+    private suspend fun recordSyncLog(
+        outcome: SyncOutcome,
+        trigger: String,
+        recordAsBackground: Boolean,
+    ) {
+        val store = syncLogStore ?: return
+        try {
+            val writeback: SyncLogWriteback? = when (outcome) {
+                is SyncOutcome.Success, is SyncOutcome.PartialSuccess, is SyncOutcome.Failed -> {
+                    val env = writebackEnv
+                    if (env == null) {
+                        null
+                    } else {
+                        val summary = try {
+                            runSleepWriteback(env, isScheduled = recordAsBackground)
+                        } catch (e: Exception) {
+                            SleepWritebackSummary(
+                                windowDays = 0,
+                                newCount = 0,
+                                existingCount = 0,
+                                skippedCount = 0,
+                                hrCount = 0,
+                                hrFailedCount = 0,
+                                remaining = 0,
+                                skipDetails = emptyList(),
+                                detail = "",
+                                autoConfirmed = false,
+                                skipReason = "error",
+                            )
+                        }
+                        summary.toLogWriteback()
+                    }
+                }
+                is SyncOutcome.NotLoggedIn -> SyncLogWriteback(
+                    windowDays = 0, newCount = 0, existingCount = 0, skippedCount = 0,
+                    hrCount = 0, remaining = 0, skipDetails = emptyList(), detail = "",
+                    autoConfirmed = false, skipReason = "未登录",
+                )
+                is SyncOutcome.HealthUnavailable -> SyncLogWriteback(
+                    windowDays = 0, newCount = 0, existingCount = 0, skippedCount = 0,
+                    hrCount = 0, remaining = 0, skipDetails = emptyList(), detail = "",
+                    autoConfirmed = false, skipReason = "not_supported",
+                )
+                is SyncOutcome.Skipped -> SyncLogWriteback(
+                    windowDays = 0, newCount = 0, existingCount = 0, skippedCount = 0,
+                    hrCount = 0, remaining = 0, skipDetails = emptyList(), detail = "",
+                    autoConfirmed = false, skipReason = "not_reached",
+                )
+                is SyncOutcome.AlreadyRunning -> null
+            }
+            val summaryText = writeback?.let {
+                if (it.skipReason != null) "睡眠回写未运行：${it.skipReason}。"
+                else SleepWritebackSummary(
+                    windowDays = it.windowDays, newCount = it.newCount,
+                    existingCount = it.existingCount, skippedCount = it.skippedCount,
+                    hrCount = it.hrCount, hrFailedCount = 0, remaining = it.remaining,
+                    skipDetails = it.skipDetails, detail = it.detail,
+                    autoConfirmed = it.autoConfirmed, skipReason = null,
+                ).summaryText()
+            } ?: ""
+            store.append(
+                SyncLogEntry(
+                    timestampIso = Clock.System.now().toString(),
+                    trigger = trigger,
+                    outcome = outcome.toStatusCode(),
+                    normalItems = syncProgressItems(),
+                    writeback = writeback,
+                    summary = summaryText,
+                ),
+            )
+        } catch (e: Exception) {
+            // Logging never affects the sync.
+        }
+    }
+
+    private fun syncProgressItems(): List<SyncLogItem> {
+        val progress = repository.syncProgress.value
+        fun item(key: String, state: com.bettermifitness.sync.data.repository.SyncState): SyncLogItem? {
+            return when (state) {
+                is com.bettermifitness.sync.data.repository.SyncState.Success ->
+                    SyncLogItem(key, "mi_to_hc", "success", state.count)
+                is com.bettermifitness.sync.data.repository.SyncState.Error ->
+                    SyncLogItem(key, "mi_to_hc", "error", 0)
+                else -> null
+            }
+        }
+        return listOfNotNull(
+            item("heart_rate", progress.heartRate),
+            item("resting_heart_rate", progress.restingHeartRate),
+            item("sleep", progress.sleep),
+            item("hrv", progress.hrv),
+            item("steps", progress.steps),
+            item("distance", progress.distance),
+            item("active_calories", progress.activeCalories),
+            item("spo2", progress.spo2),
+            item("weight", progress.weight),
+            item("workouts", progress.workouts),
+            item("blood_pressure", progress.bloodPressure),
+            item("temperature", progress.temperature),
+            item("vo2_max", progress.vo2Max),
+        )
     }
 
     private suspend fun runInternal(

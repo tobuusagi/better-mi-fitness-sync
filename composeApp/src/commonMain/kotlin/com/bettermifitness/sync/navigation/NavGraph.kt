@@ -24,6 +24,7 @@ import com.bettermifitness.sync.data.preferences.TokenStore
 import com.bettermifitness.sync.ui.home.HomeScreen
 import com.bettermifitness.sync.ui.login.LoginScreen
 import com.bettermifitness.sync.ui.settings.SettingsScreen
+import com.bettermifitness.sync.ui.sync.SyncLogScreen
 import com.bettermifitness.sync.ui.sync.SyncScreen
 import com.bettermifitness.sync.ui.sync.PixelSleepSyncScreen
 import com.bettermifitness.sync.ui.sync.pixelSleepSyncAvailable
@@ -34,6 +35,7 @@ private object Routes {
     const val HOME = "home"
     const val SETTINGS = "settings"
     const val SYNC = "sync"
+    const val SYNC_LOG = "sync-log"
     const val PIXEL_SLEEP = "pixel-sleep"
 }
 
@@ -109,6 +111,7 @@ fun NavGraph() {
                         }) else null,
                         onSettingsClick = { navController.navigate(Routes.SETTINGS) },
                         onLogout = { auth = AuthBootstrap.LoggedOut },
+                        onSyncLogClick = { navController.navigate(Routes.SYNC_LOG) },
                     )
                 }
                 composable(Routes.SETTINGS) { entry ->
@@ -125,6 +128,12 @@ fun NavGraph() {
                 }
                 composable(Routes.SYNC) { entry ->
                     SyncScreen(
+                        viewModel = entry.sharedKoinViewModel(navController),
+                        onBack = { navController.popBackStack() },
+                    )
+                }
+                composable(Routes.SYNC_LOG) { entry ->
+                    SyncLogScreen(
                         viewModel = entry.sharedKoinViewModel(navController),
                         onBack = { navController.popBackStack() },
                     )

@@ -30,6 +30,8 @@ internal data class MiSleepPilotPlan(
 private data class Run(val start: Long, val end: Long, val state: Int)
 
 // Health Connect SleepSessionRecord stage codes -> Mi Fitness raw detail stage codes.
+// HC: LIGHT=4, DEEP=5, REM=6, AWAKE=1, AWAKE_IN_BED=7 (Android API).
+// Mi: DEEP=2, LIGHT=3, REM=4, AWAKE=5 (HealthDataNormalizer.miSleepStageKind).
 // Unknown, undifferentiated sleep and out-of-bed have no verified equivalent here.
 private const val MI_DEEP = 2
 private const val MI_LIGHT = 3
@@ -38,8 +40,8 @@ private const val MI_AWAKE = 5
 
 private fun miStage(type: Int): Int? = when (type) {
     1, 7 -> MI_AWAKE
-    4 -> MI_DEEP
-    5 -> MI_LIGHT
+    4 -> MI_LIGHT
+    5 -> MI_DEEP
     6 -> MI_REM
     else -> null
 }
@@ -153,8 +155,8 @@ private fun miSleepRow(time: Long, value: JsonObject, aggregate: Boolean): JsonO
     put("value", value.toString())
     put("zone_offset", CN_OFFSET)
     put("zone_name", "Asia/Shanghai")
+    put("sid", PIXEL_IMPORT_SOURCE)
     if (aggregate) put("tag", "daily_report") else {
-        put("sid", "default")
         put("deleted", false)
     }
 }

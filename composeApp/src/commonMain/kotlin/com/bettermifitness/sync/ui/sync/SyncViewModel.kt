@@ -183,6 +183,7 @@ class SyncViewModel(
                     requestHealthPermissions = true,
                     resetProgress = true,
                     userInitiated = true,
+                    logTrigger = "sync",
                 )
             ) {
                 SyncOutcome.AlreadyRunning -> {

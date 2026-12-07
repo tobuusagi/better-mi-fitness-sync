@@ -74,6 +74,57 @@ internal object PixelSleepArchive {
         }
     }
 
+    /** True when this account has a pilot reservation on or after the given day. */
+    suspend fun hasPilotReservation(
+        context: Context,
+        accountId: String,
+        sinceDayStartSeconds: Long,
+    ): Boolean = withContext(Dispatchers.IO) {
+        lock.withLock {
+            prefs(context).all.keys.any { key ->
+                if (!key.startsWith("mi_sleep_pilot_v1:") || !key.endsWith(":$accountId")) return@any false
+                val day = key.removePrefix("mi_sleep_pilot_v1:")
+                    .removeSuffix(":$accountId").toLongOrNull() ?: return@any false
+                day >= sinceDayStartSeconds
+            }
+        }
+    }
+
+    suspend fun isHeartRateBackfilled(
+        context: Context,
+        accountId: String,
+        dayStartSeconds: Long,
+    ): Boolean = withContext(Dispatchers.IO) {
+        lock.withLock { prefs(context).getBoolean("mi_sleep_hr_v1:$dayStartSeconds:$accountId", false) }
+    }
+
+    suspend fun markHeartRateBackfilled(
+        context: Context,
+        accountId: String,
+        dayStartSeconds: Long,
+    ) = withContext(Dispatchers.IO) {
+        lock.withLock {
+            check(
+                prefs(context).edit()
+                    .putBoolean("mi_sleep_hr_v1:$dayStartSeconds:$accountId", true).commit(),
+            ) { "Heart rate backfill commit failed" }
+        }
+    }
+
+    /** Clear the backfill flag after the day's heart-rate rows were deleted (overwrite). */
+    suspend fun clearHeartRateBackfilled(
+        context: Context,
+        accountId: String,
+        dayStartSeconds: Long,
+    ) = withContext(Dispatchers.IO) {
+        lock.withLock {
+            check(
+                prefs(context).edit()
+                    .remove("mi_sleep_hr_v1:$dayStartSeconds:$accountId").commit(),
+            ) { "Heart rate backfill clear failed" }
+        }
+    }
+
     suspend fun merge(context: Context, incoming: List<PixelSleepSession>): List<PixelSleepSession> =
         withContext(Dispatchers.IO) {
             lock.withLock {

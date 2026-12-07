@@ -16,10 +16,13 @@ import com.bettermifitness.sync.health.HealthPermissionRequester
 import com.bettermifitness.sync.health.HealthSampleWriter
 import com.bettermifitness.sync.health.HealthStore
 import com.bettermifitness.sync.health.HealthWriter
+import com.bettermifitness.sync.sync.SleepLogStore
+import com.bettermifitness.sync.sync.SleepWritebackEnv
 import com.bettermifitness.sync.sync.SyncCoordinator
 import com.bettermifitness.sync.ui.home.HomeViewModel
 import com.bettermifitness.sync.ui.login.LoginViewModel
 import com.bettermifitness.sync.ui.settings.SettingsViewModel
+import com.bettermifitness.sync.ui.sync.SyncLogViewModel
 import com.bettermifitness.sync.ui.sync.SyncViewModel
 import com.mifitness.miclient.auth.MiAuth
 import org.koin.core.module.Module
@@ -52,6 +55,7 @@ fun commonAppModule(): Module = module {
 
     single { HealthRepository(get(), get<HealthStore>()) }
     single<HealthSyncRunner> { get<HealthRepository>() }
+    single { SyncLogStore(get()) }
     single {
         SyncCoordinator(
             session = get<SyncSessionPort>(),
@@ -60,6 +64,8 @@ fun commonAppModule(): Module = module {
             healthAvailability = get<HealthAvailability>(),
             healthPermissions = get<HealthPermissionRequester>(),
             repository = get<HealthSyncRunner>(),
+            writebackEnv = getOrNull<SleepWritebackEnv>(),
+            syncLogStore = get(),
         )
     }
 
@@ -74,4 +80,5 @@ fun commonAppModule(): Module = module {
     viewModelOf(::HomeViewModel)
     viewModelOf(::SyncViewModel)
     viewModelOf(::SettingsViewModel)
+    viewModelOf(::SyncLogViewModel)
 }

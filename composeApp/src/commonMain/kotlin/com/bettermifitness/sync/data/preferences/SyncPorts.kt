@@ -32,10 +32,12 @@ interface SyncPreferencesPort {
     val autoSync: Flow<Boolean>
     val enabledMetrics: Flow<Set<String>>
     val syncRangeDays: Flow<Int>
+    val syncLogJson: Flow<String?>
     suspend fun updateLastSync(timestamp: String)
     suspend fun updateLastBackgroundSync(timestamp: String)
     suspend fun updateLastSyncOutcome(status: String, message: String?)
     suspend fun updateLastBackgroundSyncOutcome(status: String, message: String?)
+    suspend fun updateSyncLogJson(json: String)
 }
 
 /**

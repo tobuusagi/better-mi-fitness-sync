@@ -120,6 +120,14 @@
     <string name="sync_nothing_to_sync">没有可同步的内容（请在设置中启用指标）</string>
     <string name="sync_all_metrics_synced">所有已启用的指标均已同步</string>
     <string name="sync_health_unavailable">%s不可用。</string>
+    <string name="sync_log_title">同步日志</string>
+    <string name="sync_log_empty">暂无同步日志</string>
+    <string name="sync_log_trigger">触发方式</string>
+    <string name="sync_log_outcome">同步结果</string>
+    <string name="sync_log_summary">回写小结</string>
+    <string name="sync_log_skip_details">跳过明细</string>
+    <string name="sync_log_detail">逐晚诊断</string>
+    <string name="home_sync_log">同步日志 ›</string>
 
     <!-- Metrics -->
     <string name="metric_heart_rate">心率</string>

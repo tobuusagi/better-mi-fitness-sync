@@ -95,6 +95,7 @@ actual class HealthWriter(private val context: Context) : HealthStore {
 
     private fun availableReadPermissions(): Set<String> = setOf(
         HealthPermission.getReadPermission(WeightRecord::class),
+        HealthPermission.getReadPermission(HeartRateRecord::class),
     )
 
     private fun availablePermissions(): Set<String> =

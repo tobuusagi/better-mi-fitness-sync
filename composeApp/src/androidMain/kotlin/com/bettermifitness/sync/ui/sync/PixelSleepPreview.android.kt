@@ -50,6 +50,13 @@ import com.bettermifitness.sync.health.sleepDayToPickerMillis
 import com.bettermifitness.sync.health.pickerMillisToSleepDay
 import com.bettermifitness.sync.health.planMiSleepPilot
 import com.bettermifitness.sync.health.readPixelSleepHistory
+import com.bettermifitness.sync.sync.SleepOverwriteOutcome
+import com.bettermifitness.sync.sync.SleepWritebackEnv
+import com.bettermifitness.sync.sync.SyncLogEntry
+import com.bettermifitness.sync.sync.SyncLogStore
+import com.bettermifitness.sync.sync.runSleepOverwriteDay
+import org.koin.compose.koinInject
+import kotlin.time.Clock
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZoneOffset
@@ -202,7 +209,7 @@ private fun formatSleepTime(epochMillis: Long, offsetSeconds: Int?): String {
 }
 
 
-private enum class SleepWriteAction { PREVIEW, PILOT, APPEND, DAILY_TEST, DAILY_CHECK, CONFIRM_DISPLAY, BACKFILL }
+private enum class SleepWriteAction { PREVIEW, PILOT, APPEND, DAILY_TEST, DAILY_CHECK, CONFIRM_DISPLAY, BACKFILL, OVERWRITE }
 
 @Composable
 private fun MiSleepWriteback(
@@ -213,6 +220,8 @@ private fun MiSleepWriteback(
 ) {
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
+    val writebackEnv = koinInject<SleepWritebackEnv>()
+    val syncLogStore = koinInject<SyncLogStore>()
     fun label(cn: String, en: String) = if (zh) cn else en
     val days = remember(saved) { saved.map { miSleepCnDayStart(it.endMs / 1_000) }.distinct().sortedDescending() }
     val plans = remember(saved, days) {
@@ -228,16 +237,22 @@ private fun MiSleepWriteback(
     var reportPreview by remember(selectedDay) { mutableStateOf<MiSleepReportPreview?>(null) }
     var dialog by remember { mutableStateOf<SleepWriteAction?>(null) }
     var checkedAccount by remember(session) { mutableStateOf<String?>(null) }
+    var hasReservation by remember { mutableStateOf(false) }
     var unlockedAccount by remember(session) { mutableStateOf<String?>(null) }
     val activeAccount = if (session.isActive) session.api.dataClient().accountId else null
 
     LaunchedEffect(activeAccount) {
         try {
             unlockedAccount = activeAccount?.takeIf { PixelSleepArchive.confirmedPilot(context, it) }
+            val sinceDay = miSleepCnDayStart(Instant.now().epochSecond) - 14 * 86_400L
+            hasReservation = activeAccount?.let {
+                PixelSleepArchive.hasPilotReservation(context, it, sinceDay)
+            } ?: false
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             unlockedAccount = null
+            hasReservation = false
         }
     }
 
@@ -311,10 +326,32 @@ private fun MiSleepWriteback(
                     return@launch
                 }
                 if (action == SleepWriteAction.CONFIRM_DISPLAY) {
-                    check(account == checkedAccount)
+                    check(account == checkedAccount || hasReservation)
                     PixelSleepArchive.confirmPilot(context, account)
                     unlockedAccount = account
                     message = label("历史补推已解锁。", "Historical backfill is unlocked.")
+                    return@launch
+                }
+                if (action == SleepWriteAction.OVERWRITE) {
+                    val plan = selected ?: return@launch
+                    val daySessions = saved.filter { miSleepCnDayStart(it.endMs / 1_000) == plan.dayStartSeconds }
+                    message = label("正在按安全流程覆盖 ${date(plan.dayStartSeconds)}…", "Overwriting ${date(plan.dayStartSeconds)} with the safety flow…")
+                    val result = runSleepOverwriteDay(writebackEnv, plan, daySessions)
+                    message = result.summaryText()
+                    try {
+                        syncLogStore.append(
+                            SyncLogEntry(
+                                timestampIso = Clock.System.now().toString(),
+                                trigger = "overwrite",
+                                outcome = if (result.outcome == SleepOverwriteOutcome.VERIFIED || result.outcome == SleepOverwriteOutcome.ALREADY_DONE) "success" else "failed",
+                                normalItems = emptyList(),
+                                writeback = null,
+                                summary = result.summaryText(),
+                            ),
+                        )
+                    } catch (_: Exception) {
+                        // Logging never affects the overwrite.
+                    }
                     return@launch
                 }
                 val batch = action == SleepWriteAction.BACKFILL
@@ -436,6 +473,9 @@ private fun MiSleepWriteback(
     TextButton(enabled = enabled && !working && selected != null, onClick = { dialog = SleepWriteAction.APPEND }) {
         Text(label("试追加一晚（保留原日报）", "Try adding one sleep session day"))
     }
+    TextButton(enabled = enabled && !working && selected != null, onClick = { dialog = SleepWriteAction.OVERWRITE }) {
+        Text(label("覆盖重写这一天（删旧数据）", "Overwrite this day (deletes old data)"))
+    }
     if (MI_LIVE_DAILY_MERGE_PILOT && plans.any { it.dayStartSeconds == MI_DAILY_MERGE_TEST_DAY }) {
         TextButton(enabled = enabled && !working, onClick = { execute(SleepWriteAction.DAILY_CHECK) }) {
             Text(label("检查测试日合并条件（只读）", "Check test-day merge conditions (read only)"))
@@ -446,7 +486,7 @@ private fun MiSleepWriteback(
             Text(label("仅测试合并选定日报", "Test merge for the selected daily report"))
         }
     }
-    if (checkedAccount != null && checkedAccount == activeAccount && unlockedAccount != activeAccount) {
+    if ((checkedAccount != null && checkedAccount == activeAccount || hasReservation) && unlockedAccount != activeAccount) {
         TextButton(enabled = enabled && !working, onClick = { dialog = SleepWriteAction.CONFIRM_DISPLAY }) {
             Text(label("我已在小米运动健康看到", "I can see it in Mi Fitness"))
         }
@@ -468,6 +508,7 @@ private fun MiSleepWriteback(
                 SleepWriteAction.DAILY_TEST -> label("更新测试日的原日报？", "Update the original test-day report?")
                 SleepWriteAction.CONFIRM_DISPLAY -> label("确认 App 中已显示？", "Confirm it is visible in the app?")
                 SleepWriteAction.BACKFILL -> label("补推 ${plans.size} 个睡眠日？", "Backfill ${plans.size} sleep days?")
+                SleepWriteAction.OVERWRITE -> label("覆盖重写 ${selectedDay?.let { date(it) }.orEmpty()}？", "Overwrite ${selectedDay?.let { date(it) }.orEmpty()}?")
             }) },
             text = { Text(when (action) {
                 SleepWriteAction.PREVIEW -> label("只读取所选日期。", "Only reads the selected date.")
@@ -483,6 +524,10 @@ private fun MiSleepWriteback(
                 )
                 SleepWriteAction.CONFIRM_DISPLAY -> label("确认日期和睡眠分段都正常，再开启历史补推。", "Check the date and sleep stages before enabling historical backfill.")
                 SleepWriteAction.BACKFILL -> label("逐日核对后上传。处理时请留在此页；重开后可以从已核对的天数继续。", "Checks and uploads one day at a time. Stay on this screen; you can resume later without repeating verified days.")
+                SleepWriteAction.OVERWRITE -> label(
+                    "先删掉小米云上这一天的旧睡眠原始行、日报和心率行（墓碑标记），确认旧行失效后，再用 Health Connect 里这一天的 Pixel 睡眠和心率重写（S4 来源）。只动这一天，不批量。墓碑机制尚未在真机上验证过：删不掉旧行时会停住、不写新数据；第一次用请先核对小米运动健康。",
+                    "Deletes this day's old sleep rows, daily report and heart-rate rows from Xiaomi Cloud (tombstone), confirms they are gone, then rewrites the day from Health Connect Pixel data (S4 source). Only this day; never bulk. The tombstone mechanism is not yet proven on a real device: if the old rows cannot be removed it stops without writing. Check Mi Fitness after the first use.",
+                )
             }) },
             confirmButton = { TextButton(onClick = { dialog = null; execute(action) }) { Text(label("确认", "Confirm")) } },
             dismissButton = { TextButton(onClick = { dialog = null }) { Text(label("取消", "Cancel")) } },

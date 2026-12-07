@@ -1,0 +1,292 @@
+package com.bettermifitness.sync.sync
+
+import com.bettermifitness.sync.health.FITBIT_SOURCE_PACKAGE
+import com.bettermifitness.sync.health.MiSleepPilotLedger
+import com.bettermifitness.sync.health.MiSleepPilotPlan
+import com.bettermifitness.sync.health.MiSleepPilotProtocol
+import com.bettermifitness.sync.health.MiSleepRequest
+import com.bettermifitness.sync.health.PIXEL_IMPORT_SOURCE
+import com.bettermifitness.sync.health.PixelSleepSession
+import com.bettermifitness.sync.health.PixelSleepStage
+import com.bettermifitness.sync.health.miSleepCnDayStart
+import com.bettermifitness.sync.health.planMiSleepPilot
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+import kotlin.time.Clock
+
+class SleepWritebackTest {
+    private val today = miSleepCnDayStart(Clock.System.now().epochSeconds)
+    private val accountId = "test-account"
+
+    private fun sessionFor(day: Long): PixelSleepSession {
+        val start = (day - 3_600) * 1_000
+        val half = (day + 3_600) * 1_000
+        val end = (day + 7_200) * 1_000
+        return PixelSleepSession(
+            FITBIT_SOURCE_PACKAGE, start, end, 28_800, 28_800,
+            listOf(PixelSleepStage(start, half, 4), PixelSleepStage(half, end, 5)), end,
+        )
+    }
+
+    private fun sessionsFor(days: Int): List<PixelSleepSession> =
+        (0 until days).map { offset -> sessionFor(today - offset * 86_400L) }
+
+    private class MemoryLedger : MiSleepPilotLedger {
+        val days = mutableSetOf<Long>()
+        override suspend fun reserve(dayStartSeconds: Long) = days.add(dayStartSeconds)
+        override suspend fun wasReserved(dayStartSeconds: Long) = dayStartSeconds in days
+    }
+
+    private class FakeServer {
+        val writes = mutableListOf<String>()
+        val raw = mutableListOf<JsonObject>()
+        val daily = mutableListOf<JsonObject>()
+        val hrRows = mutableListOf<JsonObject>()
+        val protocol = MiSleepPilotProtocol("test-phone") { request ->
+            val route = request.path.substringAfterLast('/')
+            if (route.startsWith("up_")) {
+                writes += route
+                val rows = (request.payload["data_list"] as List<*>).map { it as JsonObject }
+                if (route == "up_fitness_data") {
+                    for (row in rows) {
+                        when ((row["key"] as? JsonPrimitive)?.content) {
+                            "sleep" -> raw += row
+                            "heart_rate" -> hrRows += row
+                        }
+                    }
+                } else {
+                    daily += rows
+                }
+                buildJsonObject { put("code", 0) }
+            } else {
+                val isDaily = route == "get_aggregated_fitness_data_by_time"
+                val key = request.payload["key"] as? String
+                val source = when {
+                    isDaily -> daily
+                    key == "heart_rate" -> hrRows
+                    else -> raw
+                }
+                buildJsonObject {
+                    put("code", 0)
+                    put("result", buildJsonObject {
+                        putJsonArray("data_list") { source.forEach { add(it) } }
+                        put("has_more", false)
+                    })
+                }
+            }
+        }
+    }
+
+    private data class FakeHandle(
+        override val accountId: String,
+        override val healthHost: String = "hlth.io.mi.com",
+        override val phoneId: String = "test-phone",
+    ) : SleepWritebackHandle
+
+    private class FakeEnv(
+        val server: FakeServer,
+        var sessions: List<PixelSleepSession>,
+        var rangeDays: Int = 30,
+        var confirmed: Boolean = false,
+        var active: Boolean = true,
+        var host: String = "hlth.io.mi.com",
+        var hrSamples: List<HeartRateSample> = emptyList(),
+        var failHrWrite: Boolean = false,
+    ) : SleepWritebackEnv {
+        val ledger = MemoryLedger()
+        val hrWritten = mutableListOf<JsonObject>()
+        val hrBackfilledDays = mutableSetOf<Long>()
+        val handle = FakeHandle(accountId, host)
+        override suspend fun loadArchiveSessions(): List<PixelSleepSession> = sessions
+        override suspend fun activeSession(): SleepWritebackHandle? = if (active) handle else null
+        override suspend fun syncRangeDays(): Int = rangeDays
+        override suspend fun isPilotConfirmed(accountId: String): Boolean = confirmed
+        override suspend fun confirmPilot(accountId: String) {
+            confirmed = true
+        }
+        override fun pilotLedger(accountId: String): MiSleepPilotLedger = ledger
+        override suspend fun readHeartRate(startMs: Long, endMs: Long): List<HeartRateSample> =
+            hrSamples.filter { it.timeSeconds * 1_000L in startMs until endMs }
+        override suspend fun writeHeartRate(handle: SleepWritebackHandle, rows: List<JsonObject>) {
+            check(!failHrWrite) { "Simulated heart rate write failure" }
+            hrWritten += rows
+        }
+        override suspend fun readCloudHeartRate(
+            handle: SleepWritebackHandle,
+            plan: MiSleepPilotPlan,
+        ): List<JsonObject> = server.protocol.readHeartRateRows(plan)
+        override suspend fun isHeartRateBackfilled(accountId: String, dayStartSeconds: Long): Boolean =
+            dayStartSeconds in hrBackfilledDays
+        override suspend fun markHeartRateBackfilled(accountId: String, dayStartSeconds: Long) {
+            hrBackfilledDays += dayStartSeconds
+        }
+        override suspend fun clearHeartRateBackfilled(accountId: String, dayStartSeconds: Long) {
+            hrBackfilledDays -= dayStartSeconds
+        }
+        override fun sleepProtocol(handle: SleepWritebackHandle): MiSleepPilotProtocol = server.protocol
+    }
+
+    private fun hrSampleFor(day: Long, bpm: Int = 62): HeartRateSample {
+        // A sample inside the session window (session ends day + 7200s).
+        return HeartRateSample(day + 3_600, bpm)
+    }
+
+    @Test fun manualWritesNewestFiveAcrossWholeWindow() = runBlocking {
+        val server = FakeServer()
+        val sessions = sessionsFor(30)
+        val env = FakeEnv(server, sessions, confirmed = true, hrSamples = sessions.mapIndexed { i, _ -> hrSampleFor(today - i * 86_400L) })
+        val summary = runSleepWriteback(env, isScheduled = false)
+        assertEquals(30, summary.windowDays)
+        assertEquals(5, summary.newCount)
+        assertEquals(0, summary.existingCount)
+        assertEquals(0, summary.skippedCount)
+        assertEquals(25, summary.remaining)
+        assertEquals(null, summary.skipReason)
+        // The 5 newest nights were written (raw rows for the 5 newest days).
+        val writtenDays = server.raw.map { (it["time"] as JsonPrimitive).long }.toSet()
+        for (offset in 0 until 5) {
+            val day = today - offset * 86_400L
+            val plan = assertNotNull(planMiSleepPilot(day, listOf(sessionFor(day))))
+            assertTrue((plan.raw.single()["time"] as JsonPrimitive).long in writtenDays)
+        }
+        assertEquals(5, server.daily.size)
+    }
+
+    @Test fun scheduledCapIsThreeNewNights() = runBlocking {
+        val server = FakeServer()
+        val sessions = sessionsFor(30)
+        val env = FakeEnv(server, sessions, confirmed = true)
+        val summary = runSleepWriteback(env, isScheduled = true)
+        assertEquals(3, summary.newCount)
+        assertEquals(27, summary.remaining)
+    }
+
+    @Test fun existingAndConflictNightsDoNotConsumeQuota() = runBlocking {
+        val server = FakeServer()
+        val sessions = sessionsFor(30)
+        // The 3 newest nights are already the pilot's own (S4 rows + daily).
+        for (offset in 0 until 3) {
+            val day = today - offset * 86_400L
+            val plan = assertNotNull(planMiSleepPilot(day, listOf(sessionFor(day))))
+            server.raw += plan.raw
+            server.daily += plan.daily
+        }
+        val env = FakeEnv(server, sessions, confirmed = true)
+        val summary = runSleepWriteback(env, isScheduled = false)
+        assertEquals(3, summary.existingCount)
+        assertEquals(5, summary.newCount)
+        assertEquals(22, summary.remaining)
+    }
+
+    @Test fun realWatchNightsSkippedWithoutHeartRate() = runBlocking {
+        val server = FakeServer()
+        val sessions = sessionsFor(30)
+        // Newest night has a real Watch 5 row (different session, so not landed).
+        val watchDay = today
+        val watchRow = JsonObject(
+            assertNotNull(planMiSleepPilot(watchDay, listOf(sessionFor(watchDay)))).raw.single() +
+                ("sid" to JsonPrimitive("900613507"), "time" to JsonPrimitive(watchDay + 3_600)),
+        )
+        server.raw += watchRow
+        val env = FakeEnv(
+            server, sessions, confirmed = true,
+            hrSamples = sessions.mapIndexed { i, _ -> hrSampleFor(today - i * 86_400L) },
+        )
+        val summary = runSleepWriteback(env, isScheduled = false)
+        assertTrue(summary.skippedCount >= 1)
+        assertTrue(summary.skipDetails.any { it.contains("已有手表睡眠数据") && it.contains("900613507") })
+        // The watch night was skipped, so no HR was written for it; the other 4 new nights got HR.
+        val hrDays = env.hrWritten.map { (it["time"] as JsonPrimitive).long }.toSet()
+        assertTrue((watchDay + 3_600) !in hrDays)
+        assertEquals(4, summary.hrCount)
+    }
+
+    @Test fun phoneOnlyNightWithDailyGoesAppend() = runBlocking {
+        val server = FakeServer()
+        val sessions = sessionsFor(30)
+        // Newest night: phone import rows + a daily (phone's own report) -> append path.
+        val day = today
+        val plan = assertNotNull(planMiSleepPilot(day, listOf(sessionFor(day))))
+        val phoneRow = JsonObject(plan.raw.single() + ("sid" to JsonPrimitive("google_health_pixel_import")))
+        val phoneDaily = JsonObject(plan.daily + ("sid" to JsonPrimitive("hlth.gen_108799103870997")))
+        server.raw += phoneRow
+        server.daily += phoneDaily
+        val env = FakeEnv(server, sessions, confirmed = true, hrSamples = listOf(hrSampleFor(day)))
+        val summary = runSleepWriteback(env, isScheduled = false)
+        assertTrue(summary.newCount >= 1)
+        // The append added the pilot's own S4 row beside the phone row.
+        assertTrue(server.raw.any { (it["sid"] as? JsonPrimitive)?.content == PIXEL_IMPORT_SOURCE })
+        assertTrue(server.raw.any { (it["sid"] as? JsonPrimitive)?.content == "google_health_pixel_import" })
+        // The phone daily was kept (append never replaces it).
+        assertEquals(1, server.daily.count { (it["sid"] as? JsonPrimitive)?.content == "hlth.gen_108799103870997" })
+        assertEquals(1, summary.hrCount)
+    }
+
+    @Test fun unconfirmedStopsRoundAndReportsRemaining() = runBlocking {
+        val server = FakeServer()
+        val sessions = sessionsFor(30)
+        val env = FakeEnv(server, sessions, confirmed = false)
+        val summary = runSleepWriteback(env, isScheduled = false)
+        assertEquals("试点未确认", summary.skipReason)
+        assertEquals(0, summary.newCount)
+        assertTrue(server.raw.isEmpty())
+    }
+
+    @Test fun heartRateOnlyAfterSleepVerifiedAndFailureIsPerNight() = runBlocking {
+        val server = FakeServer()
+        val sessions = sessionsFor(30)
+        val env = FakeEnv(
+            server, sessions, confirmed = true,
+            hrSamples = (0 until 5).map { offset -> hrSampleFor(today - offset * 86_400L) },
+            failHrWrite = true,
+        )
+        val summary = runSleepWriteback(env, isScheduled = false)
+        assertEquals(5, summary.newCount)
+        assertEquals(0, summary.hrCount)
+        assertEquals(5, summary.hrFailedCount)
+        assertTrue(env.hrWritten.isEmpty())
+    }
+
+    @Test fun autoConfirmFromPilotRowsInWindow() = runBlocking {
+        val server = FakeServer()
+        val sessions = sessionsFor(30)
+        // An older night (10 days back) is already the pilot's own; newest nights are empty.
+        val day = today - 10 * 86_400L
+        val plan = assertNotNull(planMiSleepPilot(day, listOf(sessionFor(day))))
+        server.raw += plan.raw
+        server.daily += plan.daily
+        val env = FakeEnv(server, sessions, confirmed = false)
+        val summary = runSleepWriteback(env, isScheduled = false)
+        assertEquals(null, summary.skipReason)
+        assertTrue(summary.autoConfirmed)
+        assertEquals(5, summary.newCount)
+        assertTrue(summary.existingCount >= 1)
+    }
+
+    @Test fun notLoggedInAndNonCnAreSkipped() = runBlocking {
+        val server = FakeServer()
+        val sessions = sessionsFor(30)
+        val noSession = FakeEnv(server, sessions, confirmed = true, active = false)
+        assertEquals("未登录", runSleepWriteback(noSession, isScheduled = false).skipReason)
+        // The fake handle carries the host; a non-CN host must be reported, not treated as logged in.
+        val nonCnEnv = FakeEnv(server, sessions, confirmed = true)
+        val nonCnHandle = FakeHandle(accountId, "api.io.mi.com")
+        val envWithNonCn = object : SleepWritebackEnv by nonCnEnv {
+            override suspend fun activeSession(): SleepWritebackHandle = nonCnHandle
+        }
+        assertEquals("非中国区账号", runSleepWriteback(envWithNonCn, isScheduled = false).skipReason)
+        assertEquals(0, server.raw.size)
+    }
+}
