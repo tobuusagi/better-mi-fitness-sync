@@ -208,10 +208,11 @@ class SleepWritebackTest {
         val summary = runSleepWriteback(env, isScheduled = false)
         assertTrue(summary.skippedCount >= 1)
         assertTrue(summary.skipDetails.any { it.contains("已有手表睡眠数据") && it.contains("900613507") })
-        // The watch night was skipped, so no HR was written for it; the other 4 new nights got HR.
+        // The watch night was skipped, so no HR was written for it. A skipped night does
+        // not consume the new-night quota, so 5 other new nights were written and got HR.
         val hrDays = env.hrWritten.map { (it["time"] as JsonPrimitive).long }.toSet()
         assertTrue((watchDay + 3_600) !in hrDays)
-        assertEquals(4, summary.hrCount)
+        assertEquals(5, summary.hrCount)
     }
 
     @Test fun phoneOnlyNightWithDailyGoesAppend() = runBlocking {
@@ -263,8 +264,11 @@ class SleepWritebackTest {
     @Test fun autoConfirmFromPilotRowsInWindow() = runBlocking {
         val server = FakeServer()
         val sessions = sessionsFor(30)
-        // An older night (10 days back) is already the pilot's own; newest nights are empty.
-        val day = today - 10 * 86_400L
+        // An older night (4 days back) is already the pilot's own; newest nights are empty.
+        // It must sit inside the main loop's reach: the loop stops after 5 new nights,
+        // so a night 10 days back is never inspected and never counted as existing,
+        // even though auto-confirm (which scans the whole window) would still find it.
+        val day = today - 4 * 86_400L
         val plan = assertNotNull(planMiSleepPilot(day, listOf(sessionFor(day))))
         server.raw += plan.raw
         server.daily += plan.daily

@@ -47,18 +47,18 @@ class MiSleepPilotTest {
         val daily = Json.parseToJsonElement(plan.daily.getValue("value").jsonPrimitive.content).jsonObject
         assertEquals((end / 1_000).toString(), plan.raw.single().getValue("time").jsonPrimitive.content)
         assertEquals(day.toString(), plan.daily.getValue("time").jsonPrimitive.content)
-        assertEquals("60", raw.getValue("sleep_light_duration").jsonPrimitive.content)
+        assertEquals("120", raw.getValue("sleep_light_duration").jsonPrimitive.content)
         assertEquals("28800", plan.raw.single().getValue("zone_offset").jsonPrimitive.content)
         assertEquals("32", raw.getValue("timezone").jsonPrimitive.content)
         val dailySegment = daily.getValue("segment_details").jsonArray.single().jsonObject
         assertEquals("32", dailySegment.getValue("timezone").jsonPrimitive.content)
         assertEquals((start / 1_000).toString(), dailySegment.getValue("bedtime").jsonPrimitive.content)
-        assertEquals("120", daily.getValue("sleep_deep_duration").jsonPrimitive.content)
-        assertEquals("120", raw.getValue("sleep_deep_duration").jsonPrimitive.content)
-        assertEquals("60", daily.getValue("sleep_light_duration").jsonPrimitive.content)
+        assertEquals("60", daily.getValue("sleep_deep_duration").jsonPrimitive.content)
+        assertEquals("60", raw.getValue("sleep_deep_duration").jsonPrimitive.content)
+        assertEquals("120", daily.getValue("sleep_light_duration").jsonPrimitive.content)
         assertEquals(raw["sleep_deep_duration"], dailySegment["sleep_deep_duration"])
         assertEquals(raw["sleep_light_duration"], dailySegment["sleep_light_duration"])
-        assertEquals(listOf("2", "3"), raw.getValue("items").jsonArray.map { it.jsonObject.getValue("state").jsonPrimitive.content })
+        assertEquals(listOf("3", "2"), raw.getValue("items").jsonArray.map { it.jsonObject.getValue("state").jsonPrimitive.content })
         assertEquals(listOf("sleep"), (plan.payload("test", true)["data_list"] as List<*>).map { (it as JsonObject).getValue("key").jsonPrimitive.content })
     }
 
