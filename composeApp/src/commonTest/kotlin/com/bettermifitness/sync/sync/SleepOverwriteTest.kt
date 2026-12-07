@@ -18,6 +18,8 @@ import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlin.test.Test
@@ -120,7 +122,7 @@ class SleepOverwriteTest {
         override val phoneId: String = "test-phone",
     ) : SleepWritebackHandle
 
-    private class FakeEnv(
+    private inner class FakeEnv(
         val server: FakeServer,
         var hrSamples: List<HeartRateSample> = emptyList(),
         var active: Boolean = true,

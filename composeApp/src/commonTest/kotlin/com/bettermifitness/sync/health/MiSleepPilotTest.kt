@@ -6,9 +6,11 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlin.test.Test
@@ -211,7 +213,7 @@ class MiSleepPilotTest {
 
     @Test fun landedByImportSourceRowEvenWithoutFingerprintMatch() = runBlocking {
         val importSourceOther = JsonObject(
-            plan.raw.single() + ("sid" to JsonPrimitive("957829883"), "time" to JsonPrimitive(day + 3_600)),
+            plan.raw.single() + mapOf("sid" to JsonPrimitive("957829883"), "time" to JsonPrimitive(day + 3_600)),
         )
         val server = FakeServer().apply { raw += importSourceOther }
         val detail = server.protocol.inspectPilotLanded(plan)
@@ -221,7 +223,7 @@ class MiSleepPilotTest {
 
     @Test fun landedByLegacyDefaultRowEvenWithoutFingerprintMatch() = runBlocking {
         val legacyOther = JsonObject(
-            plan.raw.single() + ("sid" to JsonPrimitive("default"), "time" to JsonPrimitive(day + 3_600)),
+            plan.raw.single() + mapOf("sid" to JsonPrimitive("default"), "time" to JsonPrimitive(day + 3_600)),
         )
         val server = FakeServer().apply { raw += legacyOther }
         val detail = server.protocol.inspectPilotLanded(plan)
@@ -231,7 +233,7 @@ class MiSleepPilotTest {
 
     @Test fun realWatchRowIsSkippedNotLanded() = runBlocking {
         val watch = JsonObject(
-            plan.raw.single() + ("sid" to JsonPrimitive("900613507"), "time" to JsonPrimitive(day + 3_600)),
+            plan.raw.single() + mapOf("sid" to JsonPrimitive("900613507"), "time" to JsonPrimitive(day + 3_600)),
         )
         val server = FakeServer().apply { raw += watch }
         val detail = server.protocol.inspectPilotLanded(plan)

@@ -18,6 +18,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlin.test.Test
@@ -95,7 +96,7 @@ class SleepWritebackTest {
         override val phoneId: String = "test-phone",
     ) : SleepWritebackHandle
 
-    private class FakeEnv(
+    private inner class FakeEnv(
         val server: FakeServer,
         var sessions: List<PixelSleepSession>,
         var rangeDays: Int = 30,
@@ -197,7 +198,7 @@ class SleepWritebackTest {
         val watchDay = today
         val watchRow = JsonObject(
             assertNotNull(planMiSleepPilot(watchDay, listOf(sessionFor(watchDay)))).raw.single() +
-                ("sid" to JsonPrimitive("900613507"), "time" to JsonPrimitive(watchDay + 3_600)),
+                mapOf("sid" to JsonPrimitive("900613507"), "time" to JsonPrimitive(watchDay + 3_600)),
         )
         server.raw += watchRow
         val env = FakeEnv(
