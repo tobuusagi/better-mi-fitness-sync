@@ -15,7 +15,7 @@ private const val CN_TIMEZONE_UNITS = 32
 private const val DAY = 86_400L
 
 /** Experimental CN-only contract. Kept separate from the archive and the existing weight sync. */
-internal data class MiSleepPilotPlan(
+data class MiSleepPilotPlan(
     val dayStartSeconds: Long,
     val raw: List<JsonObject>,
     val daily: JsonObject,
@@ -161,7 +161,7 @@ private fun miSleepRow(time: Long, value: JsonObject, aggregate: Boolean): JsonO
     }
 }
 
-internal enum class MiSleepCloudDay { EMPTY, EXACT, OTHER }
+enum class MiSleepCloudDay { EMPTY, EXACT, OTHER }
 /** Called only on complete wake-day snapshots. Ignore row metadata, not extra sleep rows. */
 internal fun classifyMiSleepPilot(
     plan: MiSleepPilotPlan,
@@ -190,14 +190,14 @@ internal fun classifyMiSleepPilot(
 
 internal enum class MiSleepPilotResult { VERIFIED, ALREADY_PRESENT, CONFLICT, UNCONFIRMED }
 
-internal interface MiSleepPilotCloud {
+interface MiSleepPilotCloud {
     /** Must inspect all raw and daily rows for the wake day. Failed/incomplete reads must throw. */
     suspend fun inspect(plan: MiSleepPilotPlan): MiSleepCloudDay
     suspend fun writeRaw(plan: MiSleepPilotPlan)
     suspend fun writeDaily(plan: MiSleepPilotPlan)
 }
 
-internal interface MiSleepPilotLedger {
+interface MiSleepPilotLedger {
     /** Atomically and durably reserve account + day before the first write; never reset on an error. */
     suspend fun reserve(dayStartSeconds: Long): Boolean
     suspend fun wasReserved(dayStartSeconds: Long): Boolean

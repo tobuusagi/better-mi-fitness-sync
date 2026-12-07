@@ -15,6 +15,7 @@ import kotlinx.datetime.toLocalDateTime
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlin.time.Clock
 
@@ -294,14 +295,14 @@ suspend fun runSleepWriteback(env: SleepWritebackEnv, isScheduled: Boolean): Sle
             }
             detail.hasWatchRows -> {
                 skippedCount++
-                skipDetails += "$label已有手表睡眠数据 sid=${detail.watchSids.joinToString(",")}"
+                skipDetails += "${label}已有手表睡眠数据 sid=${detail.watchSids.joinToString(",")}"
             }
             detail.hasDaily -> {
                 val result = try {
                     cloud.appendKeepingDaily(plan, ledger)
                 } catch (e: Exception) {
                     skippedCount++
-                    skipDetails += "$label追加失败"
+                    skipDetails += "${label}追加失败"
                     continue
                 }
                 when (result) {
@@ -315,11 +316,11 @@ suspend fun runSleepWriteback(env: SleepWritebackEnv, isScheduled: Boolean): Sle
                     }
                     MiSleepAppendResult.CONFLICT -> {
                         skippedCount++
-                        skipDetails += "$label追加冲突"
+                        skipDetails += "${label}追加冲突"
                     }
                     MiSleepAppendResult.NO_EXISTING_REPORT -> {
                         skippedCount++
-                        skipDetails += "$label无日报"
+                        skipDetails += "${label}无日报"
                     }
                     MiSleepAppendResult.UNCONFIRMED -> {
                         remaining = nights.size - (index + 1)
@@ -332,7 +333,7 @@ suspend fun runSleepWriteback(env: SleepWritebackEnv, isScheduled: Boolean): Sle
                     runMiSleepPilot(plan, cloud, ledger)
                 } catch (e: Exception) {
                     skippedCount++
-                    skipDetails += "$label整写失败"
+                    skipDetails += "${label}整写失败"
                     continue
                 }
                 when (result) {
@@ -346,7 +347,7 @@ suspend fun runSleepWriteback(env: SleepWritebackEnv, isScheduled: Boolean): Sle
                     }
                     MiSleepPilotResult.CONFLICT -> {
                         skippedCount++
-                        skipDetails += "$label整写冲突"
+                        skipDetails += "${label}整写冲突"
                     }
                     MiSleepPilotResult.UNCONFIRMED -> {
                         remaining = nights.size - (index + 1)

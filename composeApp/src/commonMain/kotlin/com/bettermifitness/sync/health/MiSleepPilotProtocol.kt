@@ -9,7 +9,7 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 
 /** Request description separated from transport for verification against mock responses. */
-internal data class MiSleepRequest(
+data class MiSleepRequest(
     val method: Method,
     val path: String,
     val payload: Map<String, Any>,
@@ -17,7 +17,7 @@ internal data class MiSleepRequest(
     enum class Method { GET, POST }
 }
 
-internal class MiSleepPilotProtocol(
+class MiSleepPilotProtocol(
     private val phoneId: String,
     private val execute: suspend (MiSleepRequest) -> JsonElement,
 ) : MiSleepPilotCloud {
@@ -258,13 +258,13 @@ internal class MiSleepPilotProtocol(
 
 // A provenance label for the import app, not an identifier of a registered Xiaomi device.
 internal const val PIXEL_IMPORT_SOURCE = "957829883"
-internal enum class MiSleepAppendResult { VERIFIED, ALREADY_PRESENT, NO_EXISTING_REPORT, CONFLICT, UNCONFIRMED }
+enum class MiSleepAppendResult { VERIFIED, ALREADY_PRESENT, NO_EXISTING_REPORT, CONFLICT, UNCONFIRMED }
 
 /** A numeric sid is a real Xiaomi watch (900… / 957…); gen-prefixed and import labels are not. */
 internal fun isWatchSid(sid: String?): Boolean =
     sid != null && (sid.startsWith("900") || sid.startsWith("957"))
 
-internal data class MiSleepPilotLandedDetail(
+data class MiSleepPilotLandedDetail(
     val landed: Boolean,
     val cloudRowCount: Int,
     val sids: List<String>,

@@ -7,21 +7,21 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.longOrNull
 
-internal data class SleepPreviewWindow(val start: Long, val end: Long) {
+data class SleepPreviewWindow(val start: Long, val end: Long) {
     val seconds get() = end - start
 }
 
-internal enum class MiSleepReportState { READY, MISSING_REPORT, MULTIPLE_REPORTS, UNSUPPORTED }
-internal enum class MiSleepPreviewMatch { DISJOINT, SAME_WINDOW, OVERLAPS }
+enum class MiSleepReportState { READY, MISSING_REPORT, MULTIPLE_REPORTS, UNSUPPORTED }
+enum class MiSleepPreviewMatch { DISJOINT, SAME_WINDOW, OVERLAPS }
 
-internal data class MiSleepPreviewSession(
+data class MiSleepPreviewSession(
     val window: SleepPreviewWindow,
     val match: MiSleepPreviewMatch,
     val overlappingSeconds: Long,
     val alreadyInCloud: Boolean,
 )
 
-internal data class MiSleepReportPreview(
+data class MiSleepReportPreview(
     val state: MiSleepReportState,
     val dailyReportCount: Int,
     val rawCloudCount: Int,

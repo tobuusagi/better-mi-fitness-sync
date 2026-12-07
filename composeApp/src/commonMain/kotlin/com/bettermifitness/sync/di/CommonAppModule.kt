@@ -16,7 +16,7 @@ import com.bettermifitness.sync.health.HealthPermissionRequester
 import com.bettermifitness.sync.health.HealthSampleWriter
 import com.bettermifitness.sync.health.HealthStore
 import com.bettermifitness.sync.health.HealthWriter
-import com.bettermifitness.sync.sync.SleepLogStore
+import com.bettermifitness.sync.sync.SyncLogStore
 import com.bettermifitness.sync.sync.SleepWritebackEnv
 import com.bettermifitness.sync.sync.SyncCoordinator
 import com.bettermifitness.sync.ui.home.HomeViewModel

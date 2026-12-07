@@ -1,12 +1,12 @@
 package com.bettermifitness.sync.health
 
-internal data class PixelSleepStage(
+data class PixelSleepStage(
     val startMs: Long,
     val endMs: Long,
     val type: Int,
 )
 
-internal data class PixelSleepSession(
+data class PixelSleepSession(
     val sourcePackage: String,
     val startMs: Long,
     val endMs: Long,
