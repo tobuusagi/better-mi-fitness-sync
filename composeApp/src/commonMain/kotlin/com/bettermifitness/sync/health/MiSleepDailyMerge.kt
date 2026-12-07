@@ -6,7 +6,7 @@ import kotlinx.serialization.json.*
 internal const val MI_LIVE_DAILY_MERGE_PILOT = false
 internal const val MI_DAILY_MERGE_TEST_DAY = 1_893_772_800L
 internal val miDailyMergeFixtureMinutes = listOf(130L, 390L, 105L, 405L)
-internal enum class MiSleepDailyMergeResult { VERIFIED, NOT_APPLICABLE, BACKUP_EXISTS, CHANGED, UNCONFIRMED }
+enum class MiSleepDailyMergeResult { VERIFIED, NOT_APPLICABLE, BACKUP_EXISTS, CHANGED, UNCONFIRMED }
 
 private val stageSummaries = setOf(
     "sleep_deep_duration", "sleep_light_duration", "sleep_rem_duration", "sleep_awake_duration"
