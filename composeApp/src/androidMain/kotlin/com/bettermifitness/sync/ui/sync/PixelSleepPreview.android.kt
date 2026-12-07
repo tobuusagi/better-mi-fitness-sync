@@ -525,8 +525,8 @@ private fun MiSleepWriteback(
                 SleepWriteAction.CONFIRM_DISPLAY -> label("确认日期和睡眠分段都正常，再开启历史补推。", "Check the date and sleep stages before enabling historical backfill.")
                 SleepWriteAction.BACKFILL -> label("逐日核对后上传。处理时请留在此页；重开后可以从已核对的天数继续。", "Checks and uploads one day at a time. Stay on this screen; you can resume later without repeating verified days.")
                 SleepWriteAction.OVERWRITE -> label(
-                    "先删掉小米云上这一天的旧睡眠原始行、日报和心率行（墓碑标记），确认旧行失效后，再用 Health Connect 里这一天的 Pixel 睡眠和心率重写（S4 来源）。只动这一天，不批量。墓碑机制尚未在真机上验证过：删不掉旧行时会停住、不写新数据；第一次用请先核对小米运动健康。",
-                    "Deletes this day's old sleep rows, daily report and heart-rate rows from Xiaomi Cloud (tombstone), confirms they are gone, then rewrites the day from Health Connect Pixel data (S4 source). Only this day; never bulk. The tombstone mechanism is not yet proven on a real device: if the old rows cannot be removed it stops without writing. Check Mi Fitness after the first use.",
+                    "先删掉小米云上这一天的旧睡眠原始行、日报和心率行（墓碑标记），确认旧行失效后，再用 Health Connect 里这一天的 Pixel 睡眠和心率重写。只动这一天，不批量。墓碑机制尚未在真机上验证过：删不掉旧行时会停住、不写新数据；第一次用请先核对小米运动健康。",
+                    "Deletes this day's old sleep rows, daily report and heart-rate rows from Xiaomi Cloud (tombstone), confirms they are gone, then rewrites the day from Health Connect Pixel data. Only this day; never bulk. The tombstone mechanism is not yet proven on a real device: if the old rows cannot be removed it stops without writing. Check Mi Fitness after the first use.",
                 )
             }) },
             confirmButton = { TextButton(onClick = { dialog = null; execute(action) }) { Text(label("确认", "Confirm")) } },

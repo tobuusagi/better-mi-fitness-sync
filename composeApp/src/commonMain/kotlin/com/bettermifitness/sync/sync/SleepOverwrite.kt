@@ -89,7 +89,7 @@ private fun heartRateBpm(row: JsonObject): Int? =
 /**
  * Overwrite one explicitly chosen day: replace Xiaomi Cloud's sleep raw rows,
  * daily report and heart-rate rows for that day with the Pixel data from
- * Health Connect (sid always S4). Only the chosen day is touched, one day at
+ * Health Connect (sid always the import source). Only the chosen day is touched, one day at
  * a time, user-initiated; never bulk.
  *
  * Safety flow (fei approved 2026-12-07): read the day's cloud rows ->
@@ -150,7 +150,7 @@ suspend fun runSleepOverwriteDay(
     val liveRaw = raw.filter(::isLiveCloudRow)
     val liveDaily = daily.filter(::isLiveCloudRow)
     val liveHr = hrRows.filter(::isLiveCloudRow)
-    // A live row is "the new data" only when it is the plan's own S4 row.
+    // A live row is "the new data" only when it is the plan's own import-source row.
     val newRawFingerprints = liveRaw
         .filter { (it["sid"] as? JsonPrimitive)?.content == PIXEL_IMPORT_SOURCE }
         .map { miSleepRowFingerprint(it) }.toSet()
@@ -327,7 +327,7 @@ suspend fun runSleepOverwriteDay(
             return done(SleepOverwriteOutcome.WRITE_FAILED)
         }
         wroteSleep = true
-        steps += "第 4 步 · 写新数据并回查确认：睡眠原始行 ${missingRaw.size} 条、日报 ${if (dailyPresent) 0 else 1} 份（S4）。"
+        steps += "第 4 步 · 写新数据并回查确认：睡眠原始行 ${missingRaw.size} 条、日报 ${if (dailyPresent) 0 else 1} 份。"
     } else {
         steps += "第 4 步 · 睡眠已是新数据，跳过写睡眠。"
     }
@@ -384,7 +384,7 @@ suspend fun runSleepOverwriteDay(
             } catch (e: Exception) {
                 steps += "第 5 步 · 标心率已写失败（${e.message}），心率数据本身已确认。"
             }
-            steps += "第 5 步 · 写心率并回查确认：$wroteHr 条（S4）。"
+            steps += "第 5 步 · 写心率并回查确认：$wroteHr 条。"
         }
     } else if (!hrSamplesAvailable) {
         steps += "第 5 步 · 本次无心率样本，跳过心率。"

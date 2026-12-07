@@ -176,7 +176,7 @@ class SleepWritebackTest {
     @Test fun existingAndConflictNightsDoNotConsumeQuota() = runBlocking {
         val server = FakeServer()
         val sessions = sessionsFor(30)
-        // The 3 newest nights are already the pilot's own (S4 rows + daily).
+        // The 3 newest nights are already the pilot's own (import-source rows + daily).
         for (offset in 0 until 3) {
             val day = today - offset * 86_400L
             val plan = assertNotNull(planMiSleepPilot(day, listOf(sessionFor(day))))
@@ -226,7 +226,7 @@ class SleepWritebackTest {
         val env = FakeEnv(server, sessions, confirmed = true, hrSamples = listOf(hrSampleFor(day)))
         val summary = runSleepWriteback(env, isScheduled = false)
         assertTrue(summary.newCount >= 1)
-        // The append added the pilot's own S4 row beside the phone row.
+        // The append added the pilot's own import-source row beside the phone row.
         assertTrue(server.raw.any { (it["sid"] as? JsonPrimitive)?.content == PIXEL_IMPORT_SOURCE })
         assertTrue(server.raw.any { (it["sid"] as? JsonPrimitive)?.content == "google_health_pixel_import" })
         // The phone daily was kept (append never replaces it).

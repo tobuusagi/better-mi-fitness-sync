@@ -308,7 +308,7 @@ class SleepOverwriteTest {
         assertEquals(1, result.tombstonedSleep)
         assertEquals(1, result.tombstonedDaily)
         assertEquals(1, result.tombstonedHr)
-        // No phone row is live any more; the new S4 rows are the only live ones.
+        // No phone row is live any more; the new import-source rows are the only live ones.
         assertTrue(liveRows(server.raw).all { (it["sid"] as? JsonPrimitive)?.content == PIXEL_IMPORT_SOURCE })
         assertTrue(liveRows(server.daily).all { (it["sid"] as? JsonPrimitive)?.content == PIXEL_IMPORT_SOURCE })
         assertTrue(liveRows(server.hrRows).all { (it["sid"] as? JsonPrimitive)?.content == PIXEL_IMPORT_SOURCE })

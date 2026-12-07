@@ -156,7 +156,7 @@ internal class MiSleepPilotProtocol(
             return MiSleepDailyMergeResult.CHANGED
         assertSameAccount()
         // Send the normal aggregate envelope only. Never echo server-managed row metadata back.
-        // Stamp the S4 source on the daily write as well.
+        // Stamp the import source on the daily write as well.
         val fields = setOf("key", "time", "value", "zone_offset", "zone_name", "tag", "sid")
         val stamped = JsonObject(candidate + ("sid" to JsonPrimitive(PIXEL_IMPORT_SOURCE)))
         write(plan.copy(daily = JsonObject(stamped.filterKeys { it in fields })), aggregate = true)

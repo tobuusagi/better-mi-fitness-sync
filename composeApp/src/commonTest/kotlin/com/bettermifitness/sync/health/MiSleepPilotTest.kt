@@ -131,7 +131,7 @@ class MiSleepPilotTest {
         assertTrue(server.writes.isEmpty())
     }
 
-    @Test fun pilotRowsStampS4Source() {
+    @Test fun pilotRowsStampImportSource() {
         assertEquals("957829883", plan.raw.single().getValue("sid").jsonPrimitive.content)
         assertEquals("957829883", plan.daily.getValue("sid").jsonPrimitive.content)
         assertEquals(PIXEL_IMPORT_SOURCE, plan.raw.single().getValue("sid").jsonPrimitive.content)
@@ -209,11 +209,11 @@ class MiSleepPilotTest {
         assertTrue(!detail.dailyMatches)
     }
 
-    @Test fun landedByS4RowEvenWithoutFingerprintMatch() = runBlocking {
-        val s4Other = JsonObject(
+    @Test fun landedByImportSourceRowEvenWithoutFingerprintMatch() = runBlocking {
+        val importSourceOther = JsonObject(
             plan.raw.single() + ("sid" to JsonPrimitive("957829883"), "time" to JsonPrimitive(day + 3_600)),
         )
-        val server = FakeServer().apply { raw += s4Other }
+        val server = FakeServer().apply { raw += importSourceOther }
         val detail = server.protocol.inspectPilotLanded(plan)
         assertTrue(detail.landed)
         assertEquals(0, detail.fingerprintMatches)
@@ -241,7 +241,7 @@ class MiSleepPilotTest {
         assertEquals(0, detail.fingerprintMatches)
     }
 
-    @Test fun vitalRowUsesHeartRateKeyAndS4Source() {
+    @Test fun vitalRowUsesHeartRateKeyAndImportSource() {
         val row = com.bettermifitness.sync.sync.miVitalRow(1_700_000_000L, 62)
         assertEquals("heart_rate", row.getValue("key").jsonPrimitive.content)
         assertEquals("1700000000", row.getValue("time").jsonPrimitive.content)

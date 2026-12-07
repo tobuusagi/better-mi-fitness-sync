@@ -240,7 +240,7 @@ suspend fun runSleepWriteback(env: SleepWritebackEnv, isScheduled: Boolean): Sle
             val method = when {
                 detail.fingerprintMatches == detail.fingerprintTotal && detail.fingerprintTotal > 0 ->
                     "按会话指纹匹配"
-                com.bettermifitness.sync.health.PIXEL_IMPORT_SOURCE in detail.sids -> "按 S4 来源行"
+                com.bettermifitness.sync.health.PIXEL_IMPORT_SOURCE in detail.sids -> "按导入来源行"
                 "default" in detail.sids -> "按旧试点记录"
                 else -> "按云端已有记录"
             }
