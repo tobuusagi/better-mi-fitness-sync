@@ -1,6 +1,7 @@
 package com.bettermifitness.sync.sync
 
 import android.content.Context
+import android.util.Log
 import androidx.health.connect.client.HealthConnectClient
 import com.bettermifitness.sync.data.MiSessionManager
 import com.bettermifitness.sync.data.preferences.SyncPreferencesPort
@@ -8,9 +9,12 @@ import com.bettermifitness.sync.health.MiSleepPilotLedger
 import com.bettermifitness.sync.health.MiSleepPilotPlan
 import com.bettermifitness.sync.health.MiSleepPilotProtocol
 import com.bettermifitness.sync.health.PixelSleepArchive
+import com.bettermifitness.sync.health.PixelSleepSession
 import com.bettermifitness.sync.health.cnSleepProtocol
 import com.bettermifitness.sync.health.readPixelHeartRate
+import com.bettermifitness.sync.health.readPixelSleepHistory
 import com.mifitness.miclient.api.MiDataClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -33,6 +37,10 @@ internal class AndroidSleepWritebackEnv(
     private val session: MiSessionManager,
     private val syncPreferences: SyncPreferencesPort,
 ) : SleepWritebackEnv {
+    private companion object {
+        const val TAG = "SleepWriteback"
+    }
+
     private val healthConnectClient: HealthConnectClient by lazy {
         HealthConnectClient.getOrCreate(context)
     }
@@ -44,7 +52,23 @@ internal class AndroidSleepWritebackEnv(
         override val phoneId: String get() = client.phoneId
     }
 
-    override suspend fun loadArchiveSessions() = PixelSleepArchive.load(context)
+    /**
+     * Refresh the local archive from Health Connect before every write-back, so
+     * a scheduled run also sees sleep that arrived since the preview page was
+     * last opened. A failed refresh (e.g. background read denied) never fails
+     * the sync: the stored archive is used instead.
+     */
+    override suspend fun loadArchiveSessions(): List<PixelSleepSession> {
+        try {
+            val incoming = readPixelSleepHistory(healthConnectClient)
+            PixelSleepArchive.merge(context, incoming)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.i(TAG, "Sleep archive refresh failed; using stored archive", e)
+        }
+        return PixelSleepArchive.load(context)
+    }
 
     override suspend fun activeSession(): SleepWritebackHandle? {
         if (!session.ensureActive()) return null
