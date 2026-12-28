@@ -49,3 +49,37 @@ internal suspend fun readPixelHeartRate(
         .sortedBy { it.timeSeconds }
         .distinctBy { it.timeSeconds }
 }
+
+/**
+ * Diagnostic only: count heart-rate samples in the window grouped by
+ * Health Connect data-origin package, with no origin filter. Tells
+ * "no heart-rate data at all" apart from "data exists under an origin
+ * other than Fitbit" when [readPixelHeartRate] comes back empty.
+ * Nothing counted here is written anywhere.
+ */
+internal suspend fun countHeartRateByOrigin(
+    client: HealthConnectClient,
+    startMs: Long,
+    endMs: Long,
+): Map<String, Int> {
+    val counts = mutableMapOf<String, Int>()
+    var token: String? = null
+    do {
+        val response = client.readRecords(
+            ReadRecordsRequest(
+                HeartRateRecord::class,
+                timeRangeFilter = TimeRangeFilter.between(
+                    Instant.ofEpochMilli(startMs),
+                    Instant.ofEpochMilli(endMs),
+                ),
+                pageToken = token,
+            ),
+        )
+        for (record in response.records) {
+            val origin = record.metadata.dataOrigin.packageName
+            counts[origin] = (counts[origin] ?: 0) + record.samples.size
+        }
+        token = response.pageToken
+    } while (token != null)
+    return counts
+}

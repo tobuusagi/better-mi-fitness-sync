@@ -196,7 +196,7 @@ class MiDataClient(
             val phone = (bodyFields["phone_id"] as? JsonPrimitive)?.content
             require(!credentials.deviceId.isBlank() && phone == credentials.deviceId)
             require(rows.isNotEmpty() && rows.all { row ->
-                ((row as? JsonObject)?.get("key") as? JsonPrimitive)?.content == "sleep"
+                ((row as? JsonObject)?.get("key") as? JsonPrimitive)?.content in setOf("sleep", "heart_rate")
             })
         } else {
             require((bodyFields["key"] as? JsonPrimitive)?.content in setOf("sleep", "heart_rate"))

@@ -108,6 +108,7 @@ class SleepWritebackTest {
         var host: String = "hlth.io.mi.com",
         var hrSamples: List<HeartRateSample> = emptyList(),
         var failHrWrite: Boolean = false,
+        var originCounts: Map<String, Int> = emptyMap(),
     ) : SleepWritebackEnv {
         val ledger = MemoryLedger()
         val hrWritten = mutableListOf<JsonObject>()
@@ -123,6 +124,8 @@ class SleepWritebackTest {
         override fun pilotLedger(accountId: String): MiSleepPilotLedger = ledger
         override suspend fun readHeartRate(startMs: Long, endMs: Long): List<HeartRateSample> =
             hrSamples.filter { it.timeSeconds * 1_000L in startMs until endMs }
+        override suspend fun heartRateOriginCounts(startMs: Long, endMs: Long): Map<String, Int> =
+            originCounts
         override suspend fun writeHeartRate(handle: SleepWritebackHandle, rows: List<JsonObject>) {
             check(!failHrWrite) { "Simulated heart rate write failure" }
             hrWritten += rows
@@ -262,6 +265,47 @@ class SleepWritebackTest {
         assertEquals(0, summary.hrCount)
         assertEquals(5, summary.hrFailedCount)
         assertTrue(env.hrWritten.isEmpty())
+        // The failure reason lands in the per-night detail and the summary.
+        assertTrue(summary.detail.contains("心率 写失败"))
+        assertTrue(summary.summaryText().contains("心率失败 5 晚"))
+        assertEquals(5, summary.toLogWriteback().hrFailedCount)
+    }
+
+    @Test fun heartRateNoSamplesReportsOriginCounts() = runBlocking {
+        val server = FakeServer()
+        val sessions = sessionsFor(30)
+        val env = FakeEnv(
+            server, sessions, confirmed = true,
+            originCounts = mapOf("com.example.other" to 42),
+        )
+        val summary = runSleepWriteback(env, isScheduled = false)
+        assertEquals(5, summary.newCount)
+        assertEquals(0, summary.hrCount)
+        assertEquals(0, summary.hrFailedCount)
+        assertTrue(summary.detail.contains("心率 样本0（全来源: com.example.other=42）"))
+    }
+
+    @Test fun heartRateSecondRunReportsFlaggedSkip() = runBlocking {
+        val server = FakeServer()
+        val sessions = sessionsFor(30)
+        val env = FakeEnv(
+            server, sessions, confirmed = true,
+            hrSamples = (0 until 5).map { offset -> hrSampleFor(today - offset * 86_400L) },
+        )
+        val first = runSleepWriteback(env, isScheduled = false)
+        assertEquals(5, first.hrCount)
+        assertTrue(first.detail.contains("心率 已写1条"))
+        val second = runSleepWriteback(env, isScheduled = false)
+        assertEquals(0, second.hrCount)
+        assertTrue(second.detail.contains("心率 已标记跳过"))
+    }
+
+    @Test fun oldSyncLogJsonWithoutHrFailedCountStillDecodes() {
+        val oldJson = """[{"timestampIso":"2026-12-07T11:19:29Z","trigger":"manual","outcome":"success","normalItems":[],"writeback":{"windowDays":30,"newCount":2,"existingCount":19,"skippedCount":9,"hrCount":0,"remaining":0,"skipDetails":[],"detail":"","autoConfirmed":false,"skipReason":null},"summary":"x"}]"""
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        val entries = json.decodeFromString<List<SyncLogEntry>>(oldJson)
+        assertEquals(1, entries.size)
+        assertEquals(0, entries.single().writeback?.hrFailedCount)
     }
 
     @Test fun autoConfirmFromPilotRowsInWindow() = runBlocking {

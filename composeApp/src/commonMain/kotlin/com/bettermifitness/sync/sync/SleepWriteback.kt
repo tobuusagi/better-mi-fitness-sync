@@ -43,6 +43,13 @@ interface SleepWritebackEnv {
     suspend fun confirmPilot(accountId: String)
     fun pilotLedger(accountId: String): MiSleepPilotLedger
     suspend fun readHeartRate(startMs: Long, endMs: Long): List<HeartRateSample>
+    /**
+     * Diagnostic only: heart-rate sample counts in the window grouped by
+     * Health Connect data-origin package, all origins. Used when the
+     * Fitbit-filtered read comes back empty, to tell "no data at all" from
+     * "data under another origin". Never written to Xiaomi cloud.
+     */
+    suspend fun heartRateOriginCounts(startMs: Long, endMs: Long): Map<String, Int> = emptyMap()
     suspend fun writeHeartRate(handle: SleepWritebackHandle, rows: List<JsonObject>)
     suspend fun readCloudHeartRate(handle: SleepWritebackHandle, plan: MiSleepPilotPlan): List<JsonObject>
     suspend fun isHeartRateBackfilled(accountId: String, dayStartSeconds: Long): Boolean
@@ -68,8 +75,9 @@ data class SleepWritebackSummary(
 ) {
     fun summaryText(): String {
         if (skipReason != null) return "睡眠回写未运行：$skipReason。"
+        val hrFailedPart = if (hrFailedCount > 0) "心率失败 $hrFailedCount 晚，" else ""
         val base = "睡眠回写：最近 $windowDays 天，新写 $newCount 晚，已有 $existingCount 晚，" +
-            "跳过 $skippedCount 晚，心率已写 $hrCount 晚，还剩 $remaining 晚。"
+            "跳过 $skippedCount 晚，心率已写 $hrCount 晚，${hrFailedPart}还剩 $remaining 晚。"
         val confirmPart = if (autoConfirmed) "已按云端已有记录确认试点。" else ""
         val skipPart = if (skipDetails.isEmpty()) "" else {
             val shown = skipDetails.take(6)
@@ -116,10 +124,26 @@ private fun diagnoseNight(
     }
 }
 
+/** Outcome of one night's heart-rate backfill, with a log-ready detail. */
+internal enum class HeartRateBackfillOutcome { WROTE, FLAGGED, IN_CLOUD, NO_SAMPLES, FAILED }
+
+internal data class HeartRateBackfillResult(
+    val outcome: HeartRateBackfillOutcome,
+    val detail: String,
+)
+
+private fun Throwable.logLabel(): String {
+    val name = this::class.simpleName ?: "Exception"
+    val message = message?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
+    val text = if (message.isEmpty()) name else "$name: $message"
+    return if (text.length > 120) text.take(120) + "…" else text
+}
+
 /**
  * Write this night's heart rate after its sleep was verified.
- * Returns true when it actually wrote rows, false when skipped
- * (already backfilled, or no usable samples). Throws when the write fails.
+ * Every exit carries a diagnostic detail for the sync log: heart rate
+ * silently wrote nothing for weeks because the old Boolean result could
+ * not say which exit was taken.
  */
 private suspend fun backfillHeartRate(
     env: SleepWritebackEnv,
@@ -127,48 +151,92 @@ private suspend fun backfillHeartRate(
     accountId: String,
     plan: MiSleepPilotPlan,
     sessions: List<PixelSleepSession>,
-): Boolean {
+): HeartRateBackfillResult {
     val day = plan.dayStartSeconds
     val alreadyFlagged = try {
         env.isHeartRateBackfilled(accountId, day)
     } catch (e: Exception) {
         false
     }
-    if (alreadyFlagged) return false
+    if (alreadyFlagged) {
+        return HeartRateBackfillResult(HeartRateBackfillOutcome.FLAGGED, "已标记跳过")
+    }
     val startMs = sessions.minOf { it.startMs }
     val endMs = sessions.maxOf { it.endMs }
     val startSeconds = startMs / 1_000
     val endSeconds = endMs / 1_000
+    var cloudReadNote = ""
     val cloudRows = try {
         env.readCloudHeartRate(handle, plan)
     } catch (e: Exception) {
+        if (e is kotlinx.coroutines.CancellationException) throw e
+        cloudReadNote = "（云端心率读失败 ${e.logLabel()}）"
         emptyList()
     }
-    val alreadyInCloud = cloudRows.any { row ->
+    val ownCloudRows = cloudRows.count { row ->
         val sid = (row["sid"] as? JsonPrimitive)?.content
         val time = (row["time"] as? JsonPrimitive)?.longOrNull
         sid == com.bettermifitness.sync.health.PIXEL_IMPORT_SOURCE &&
             time != null && time in startSeconds..endSeconds
     }
-    if (alreadyInCloud) {
+    if (ownCloudRows > 0) {
         try {
             env.markHeartRateBackfilled(accountId, day)
         } catch (e: Exception) {
         }
-        return false
+        return HeartRateBackfillResult(
+            HeartRateBackfillOutcome.IN_CLOUD,
+            "云端已有(${ownCloudRows}行)",
+        )
     }
-    val samples = env.readHeartRate(startMs, endMs)
-        .filter { it.bpm in 20..250 }
-        .sortedBy { it.timeSeconds }
-        .distinctBy { it.timeSeconds }
-    if (samples.isEmpty()) return false
+    val samples = try {
+        env.readHeartRate(startMs, endMs)
+            .filter { it.bpm in 20..250 }
+            .sortedBy { it.timeSeconds }
+            .distinctBy { it.timeSeconds }
+    } catch (e: Exception) {
+        if (e is kotlinx.coroutines.CancellationException) throw e
+        return HeartRateBackfillResult(
+            HeartRateBackfillOutcome.FAILED,
+            "读样本失败 ${e.logLabel()}$cloudReadNote",
+        )
+    }
+    if (samples.isEmpty()) {
+        val origins = try {
+            val counts = env.heartRateOriginCounts(startMs, endMs)
+            if (counts.isEmpty()) {
+                "全来源: 无"
+            } else {
+                val shown = counts.entries.sortedByDescending { it.value }.take(6)
+                "全来源: " + shown.joinToString(", ") { "${it.key}=${it.value}" }
+            }
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            "来源统计失败 ${e.logLabel()}"
+        }
+        return HeartRateBackfillResult(
+            HeartRateBackfillOutcome.NO_SAMPLES,
+            "样本0（$origins）$cloudReadNote",
+        )
+    }
     val rows = samples.map { miVitalRow(it.timeSeconds, it.bpm) }
-    env.writeHeartRate(handle, rows)
+    try {
+        env.writeHeartRate(handle, rows)
+    } catch (e: Exception) {
+        if (e is kotlinx.coroutines.CancellationException) throw e
+        return HeartRateBackfillResult(
+            HeartRateBackfillOutcome.FAILED,
+            "写失败 ${e.logLabel()}$cloudReadNote",
+        )
+    }
     try {
         env.markHeartRateBackfilled(accountId, day)
     } catch (e: Exception) {
     }
-    return true
+    return HeartRateBackfillResult(
+        HeartRateBackfillOutcome.WROTE,
+        "已写${rows.size}条$cloudReadNote",
+    )
 }
 
 /**
@@ -282,10 +350,12 @@ suspend fun runSleepWriteback(env: SleepWritebackEnv, isScheduled: Boolean): Sle
         }
         detailLines += diagnoseNight(plan, detail)
         suspend fun backfill() {
-            try {
-                if (backfillHeartRate(env, handle, accountId, plan, daySessions)) hrCount++
-            } catch (e: Exception) {
-                hrFailedCount++
+            val result = backfillHeartRate(env, handle, accountId, plan, daySessions)
+            detailLines += "$label:心率 ${result.detail}"
+            when (result.outcome) {
+                HeartRateBackfillOutcome.WROTE -> hrCount++
+                HeartRateBackfillOutcome.FAILED -> hrFailedCount++
+                else -> Unit
             }
         }
         when {

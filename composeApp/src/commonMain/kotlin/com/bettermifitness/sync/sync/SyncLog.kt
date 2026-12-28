@@ -25,6 +25,8 @@ data class SyncLogWriteback(
     val existingCount: Int,
     val skippedCount: Int,
     val hrCount: Int,
+    // Default keeps log entries written before 1000131 decodable.
+    val hrFailedCount: Int = 0,
     val remaining: Int,
     val skipDetails: List<String>,
     val detail: String,
@@ -49,6 +51,7 @@ fun SleepWritebackSummary.toLogWriteback(): SyncLogWriteback = SyncLogWriteback(
     existingCount = existingCount,
     skippedCount = skippedCount,
     hrCount = hrCount,
+    hrFailedCount = hrFailedCount,
     remaining = remaining,
     skipDetails = skipDetails,
     detail = detail,

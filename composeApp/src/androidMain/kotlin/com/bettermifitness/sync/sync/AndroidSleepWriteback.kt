@@ -11,6 +11,7 @@ import com.bettermifitness.sync.health.MiSleepPilotProtocol
 import com.bettermifitness.sync.health.PixelSleepArchive
 import com.bettermifitness.sync.health.PixelSleepSession
 import com.bettermifitness.sync.health.cnSleepProtocol
+import com.bettermifitness.sync.health.countHeartRateByOrigin
 import com.bettermifitness.sync.health.readPixelHeartRate
 import com.bettermifitness.sync.health.readPixelSleepHistory
 import com.mifitness.miclient.api.MiDataClient
@@ -26,11 +27,13 @@ import kotlinx.serialization.json.put
 /**
  * Android implementation of [SleepWritebackEnv].
  *
- * Heart-rate writes go through [MiDataClient.encryptedPost] with a serialized
- * JSON payload, NOT through [MiDataClient.post] with a Map: the Map path
- * re-encodes JsonObject rows via toString and corrupts them
- * (MiDataClient.mapToJsonElement has no JsonElement branch). The serialized
- * payload is byte-identical to what the sleep protocol sends for sleep rows.
+ * Heart-rate writes go through [MiDataClient.requestCnSleep], the same CN
+ * health form (buildCnHealthForm + region_tag/handleparams headers) the
+ * sleep protocol uses, with a serialized JSON payload. The generic
+ * encryptedPost channel this used before never landed a single night on
+ * the CN host; the Map-based post path is also out, it re-encodes
+ * JsonObject rows via toString and corrupts them
+ * (MiDataClient.mapToJsonElement has no JsonElement branch).
  */
 internal class AndroidSleepWritebackEnv(
     private val context: Context,
@@ -93,15 +96,18 @@ internal class AndroidSleepWritebackEnv(
     override suspend fun readHeartRate(startMs: Long, endMs: Long): List<HeartRateSample> =
         readPixelHeartRate(healthConnectClient, startMs, endMs)
 
+    override suspend fun heartRateOriginCounts(startMs: Long, endMs: Long): Map<String, Int> =
+        countHeartRateByOrigin(healthConnectClient, startMs, endMs)
+
     override suspend fun writeHeartRate(handle: SleepWritebackHandle, rows: List<JsonObject>) {
         val client = (handle as AndroidHandle).client
         val payload = buildJsonObject {
             put("phone_id", client.phoneId)
             put("data_list", JsonArray(rows))
         }
-        val result = client.encryptedPost(
+        val result = client.requestCnSleep(
             path = "/app/v1/data/up_fitness_data",
-            payload = payload.toString(),
+            payload = payload,
         )
         val code = (result as? JsonObject)?.get("code")
             ?.let { (it as? JsonPrimitive)?.intOrNull }
