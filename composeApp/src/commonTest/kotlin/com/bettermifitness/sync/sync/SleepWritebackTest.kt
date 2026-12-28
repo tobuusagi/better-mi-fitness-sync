@@ -223,13 +223,12 @@ class SleepWritebackTest {
         val summary = runSleepWriteback(env, isScheduled = false)
         assertTrue(summary.skippedCount >= 1)
         assertTrue(summary.skipDetails.any { it.contains("已有手表睡眠数据") && it.contains("900613507") })
-        // The watch night was skipped, so no HR was written for it. Probe mode
-        // (1000133) tries only the first eligible night; the rest skip.
+        // The watch night was skipped, so no HR was written for it; the
+        // next five nights (the manual quota) each wrote their one sample.
         val hrDays = env.hrWritten.map { (it["time"] as JsonPrimitive).long }.toSet()
         assertTrue((watchDay + 3_600) !in hrDays)
-        assertEquals(0, summary.hrCount)
-        assertEquals(1, env.hrWritten.size)
-        assertTrue(summary.detail.contains("探针轮跳过"))
+        assertEquals(5, summary.hrCount)
+        assertEquals(5, env.hrWritten.size)
     }
 
     @Test fun phoneOnlyNightWithDailyGoesAppend() = runBlocking {
@@ -250,9 +249,9 @@ class SleepWritebackTest {
         assertTrue(server.raw.any { (it["sid"] as? JsonPrimitive)?.content == "google_health_pixel_import" })
         // The phone daily was kept (append never replaces it).
         assertEquals(1, server.daily.count { (it["sid"] as? JsonPrimitive)?.content == "hlth.gen_108799103870997" })
-        // Probe mode: the single sample is probe-written, not counted as a full night.
-        assertEquals(0, summary.hrCount)
-        assertTrue(summary.detail.contains("探针: 批1 成功"))
+        // The single sample is one minute bucket: written and counted.
+        assertEquals(1, summary.hrCount)
+        assertTrue(summary.detail.contains("已写1条（抽稀后共1条，批50）"))
     }
 
     @Test fun unconfirmedStopsRoundAndReportsRemaining() = runBlocking {
@@ -276,35 +275,78 @@ class SleepWritebackTest {
         val summary = runSleepWriteback(env, isScheduled = false)
         assertEquals(5, summary.newCount)
         assertEquals(0, summary.hrCount)
-        // Probe mode: only the first night is probed (and fails); the rest skip.
-        assertEquals(1, summary.hrFailedCount)
+        // Every night fails its own write; the round still completes.
+        assertEquals(5, summary.hrFailedCount)
         assertTrue(env.hrWritten.isEmpty())
         // The failure reason lands in the per-night detail and the summary.
-        assertTrue(summary.detail.contains("心率 探针: 批1 code=-8"))
-        assertTrue(summary.detail.contains("探针轮跳过"))
-        assertTrue(summary.summaryText().contains("心率失败 1 晚"))
-        assertEquals(1, summary.toLogWriteback().hrFailedCount)
+        assertTrue(summary.detail.contains("心率 写失败"))
+        assertTrue(summary.detail.contains("code=-8"))
+        assertTrue(summary.summaryText().contains("心率失败 5 晚"))
+        assertEquals(5, summary.toLogWriteback().hrFailedCount)
     }
 
 
-    @Test fun heartRateProbeTriesEachBatchSizeOnce() = runBlocking {
+    @Test fun heartRateThinsToOneRowPerMinuteBucket() = runBlocking {
         val server = FakeServer()
         val sessions = sessionsFor(30)
-        // 250 samples in the newest night only; the server rejects batches over 10.
+        // 250 samples at 10s intervals in the newest night: 42 minute buckets.
         val samples = (0 until 250).map { HeartRateSample(today - 3_000 + it * 10L, 60) }
+        val env = FakeEnv(server, sessions, confirmed = true, hrSamples = samples)
+        val summary = runSleepWriteback(env, isScheduled = false)
+        assertEquals(1, summary.hrCount)
+        assertEquals(0, summary.hrFailedCount)
+        // One batch holding the first sample of each minute bucket.
+        val expected = samples.groupBy { it.timeSeconds / 60 }.values.map { it.first().timeSeconds }
+        assertEquals(42, expected.size)
+        assertEquals(listOf(42), env.hrBatchAttempts)
+        assertEquals(expected, env.hrWritten.map { (it["time"] as JsonPrimitive).long })
+        assertTrue(summary.detail.contains("已写42条（抽稀后共42条，批50）"))
+        assertTrue(today in env.hrBackfilledDays)
+    }
+
+    @Test fun heartRateWritesInBatchesOfFifty() = runBlocking {
+        val server = FakeServer()
+        val sessions = sessionsFor(30)
+        // 130 samples at 70s intervals: 130 distinct minute buckets.
+        val samples = (0 until 130).map { HeartRateSample(today - 3_000 + it * 70L, 60) }
+        val env = FakeEnv(server, sessions, confirmed = true, hrSamples = samples)
+        val summary = runSleepWriteback(env, isScheduled = false)
+        assertEquals(1, summary.hrCount)
+        assertEquals(0, summary.hrFailedCount)
+        assertEquals(listOf(50, 50, 30), env.hrBatchAttempts)
+        assertEquals(130, env.hrWritten.size)
+        assertTrue(summary.detail.contains("已写130条（抽稀后共130条，批50）"))
+        assertTrue(today in env.hrBackfilledDays)
+    }
+
+    @Test fun heartRateBatchFailureLeavesNightUnmarkedAndNextRunResumes() = runBlocking {
+        val server = FakeServer()
+        val sessions = sessionsFor(30)
+        // 130 targets; the server starts rejecting once 60 rows are in, so
+        // the third batch (50/50/30) fails after 100 rows landed.
+        val samples = (0 until 130).map { HeartRateSample(today - 3_000 + it * 70L, 60) }
         val env = FakeEnv(
             server, sessions, confirmed = true,
-            hrSamples = samples, hrWriteMaxBatch = 10,
+            hrSamples = samples, hrFailAfterWritten = 60,
         )
-        val summary = runSleepWriteback(env, isScheduled = false)
-        // Probe: 100/50/20 rejected, 10 accepted, then stop. No full night,
-        // no flag, remaining rows untouched.
-        assertEquals(0, summary.hrCount)
-        assertEquals(0, summary.hrFailedCount)
-        assertEquals(listOf(100, 50, 20, 10), env.hrBatchAttempts)
-        assertEquals(10, env.hrWritten.size)
-        assertTrue(summary.detail.contains("探针: 批100 code=-8, 批50 code=-8, 批20 code=-8, 批10 成功"))
+        val first = runSleepWriteback(env, isScheduled = false)
+        assertEquals(0, first.hrCount)
+        assertEquals(1, first.hrFailedCount)
+        assertEquals(100, env.hrWritten.size)
+        assertTrue(first.detail.contains("已写100/130条"))
         assertTrue(today !in env.hrBackfilledDays)
+        // The landed rows reach the cloud; the next round writes only the
+        // 30 missing buckets and then marks the night.
+        server.hrRows += env.hrWritten
+        env.hrFailAfterWritten = -1
+        val second = runSleepWriteback(env, isScheduled = false)
+        assertEquals(1, second.hrCount)
+        assertEquals(0, second.hrFailedCount)
+        assertEquals(listOf(50, 50, 30, 30), env.hrBatchAttempts)
+        assertEquals(130, env.hrWritten.size)
+        assertTrue(second.detail.contains("云端已有我们行 100/目标 130 分钟"))
+        assertTrue(second.detail.contains("已写30条（抽稀后共130条，批50）"))
+        assertTrue(today in env.hrBackfilledDays)
     }
 
     @Test fun heartRateFailureReportsStructureAgainstRealCloudRow() = runBlocking {
@@ -327,7 +369,7 @@ class SleepWritebackTest {
         )
         val summary = runSleepWriteback(env, isScheduled = false)
         assertEquals(1, summary.hrFailedCount)
-        assertTrue(summary.detail.contains("探针: 批1 code=-8（全部失败）"))
+        assertTrue(summary.detail.contains("心率 写失败"))
         assertTrue(summary.detail.contains("code=-8"))
         assertTrue(summary.detail.contains("云端真实行 sid=900613507"))
         assertTrue(summary.detail.contains("tag=watch_tag"))
@@ -339,13 +381,13 @@ class SleepWritebackTest {
         assertTrue(today !in env.hrBackfilledDays)
     }
 
-    @Test fun heartRatePartialCoverageProbesPendingRowsOnly() = runBlocking {
+    @Test fun heartRatePartialCoverageWritesPendingBucketsOnly() = runBlocking {
         val server = FakeServer()
         val sessions = sessionsFor(30)
-        // 25 samples; 10 of them already landed as our rows (killed 1000132
-        // round). 40% coverage must NOT count as done, and the probe must
-        // not resend the landed timestamps.
-        val samples = (0 until 25).map { HeartRateSample(today - 3_000 + it * 10L, 60) }
+        // 25 samples in distinct minute buckets (70s apart); 10 buckets
+        // already landed as our rows (killed 1000132 round). 40% coverage
+        // must NOT count as done, and the landed buckets must not resend.
+        val samples = (0 until 25).map { HeartRateSample(today - 3_000 + it * 70L, 60) }
         val landedTimes = samples.take(10).map { it.timeSeconds }.toSet()
         for (t in landedTimes) {
             server.hrRows += buildJsonObject {
@@ -358,32 +400,32 @@ class SleepWritebackTest {
                 put("deleted", false)
             }
         }
-        val env = FakeEnv(
-            server, sessions, confirmed = true,
-            hrSamples = samples, hrWriteMaxBatch = 10,
-        )
+        val env = FakeEnv(server, sessions, confirmed = true, hrSamples = samples)
         val summary = runSleepWriteback(env, isScheduled = false)
-        assertEquals(0, summary.hrCount)
+        assertEquals(1, summary.hrCount)
         assertEquals(0, summary.hrFailedCount)
-        assertTrue(summary.detail.contains("云端已有我们行 10/样本 25"))
-        // Pending is 15 rows: probe tries 15 (rejected), then 10 (accepted).
-        assertEquals(listOf(15, 10), env.hrBatchAttempts)
+        assertTrue(summary.detail.contains("云端已有我们行 10/目标 25 分钟"))
+        // Only the 15 missing buckets are written, in one batch.
+        assertEquals(listOf(15), env.hrBatchAttempts)
         val writtenTimes = env.hrWritten.map { (it["time"] as JsonPrimitive).long }.toSet()
         assertTrue(writtenTimes.none { it in landedTimes })
-        assertTrue(today !in env.hrBackfilledDays)
+        assertEquals(15, writtenTimes.size)
+        assertTrue(today in env.hrBackfilledDays)
     }
 
-    @Test fun heartRateCoverageAtNinetyPercentMarksDoneWithoutProbe() = runBlocking {
+    @Test fun heartRateCoverageAtNinetyPercentByBucketMarksDone() = runBlocking {
         val server = FakeServer()
         val sessions = sessionsFor(30)
-        // 24 of 25 samples already in the cloud as our rows: >=90% coverage
-        // counts as done, marks the flag, and does not consume the probe.
-        val samples = (0 until 25).map { HeartRateSample(today - 3_000 + it * 10L, 60) }
+        // 24 of 25 minute buckets already hold one of our cloud rows, but
+        // at a different second inside the bucket (+5s): bucket coverage
+        // >=90% counts as done and marks the flag without any write.
+        val samples = (0 until 25).map { HeartRateSample(today - 3_000 + it * 70L, 60) }
         for (sample in samples.take(24)) {
+            val t = sample.timeSeconds + 5
             server.hrRows += buildJsonObject {
                 put("key", "heart_rate")
-                put("time", sample.timeSeconds)
-                put("value", "{\"time\":${sample.timeSeconds},\"bpm\":60,\"timezone\":32}")
+                put("time", t)
+                put("value", "{\"time\":$t,\"bpm\":60,\"timezone\":32}")
                 put("zone_offset", 28_800)
                 put("zone_name", "Asia/Shanghai")
                 put("sid", PIXEL_IMPORT_SOURCE)
@@ -394,7 +436,7 @@ class SleepWritebackTest {
         val summary = runSleepWriteback(env, isScheduled = false)
         assertEquals(0, summary.hrFailedCount)
         assertTrue(env.hrBatchAttempts.isEmpty())
-        assertTrue(summary.detail.contains("云端已有我们行 24/样本 25（覆盖率>=90%）"))
+        assertTrue(summary.detail.contains("云端已有我们行 24/目标 25 分钟（覆盖率>=90%）"))
         assertTrue(today in env.hrBackfilledDays)
     }
 
@@ -419,18 +461,14 @@ class SleepWritebackTest {
             server, sessions, confirmed = true,
             hrSamples = (0 until 5).map { offset -> hrSampleFor(today - offset * 86_400L) },
         )
-        // Probe mode writes one night's single row without marking it, so a
-        // second run sees 100% coverage for that night and marks it done.
+        // The first run writes each night's single bucket and marks it;
+        // the second run reports the flag skip for those nights.
         val first = runSleepWriteback(env, isScheduled = false)
-        assertEquals(0, first.hrCount)
-        assertTrue(first.detail.contains("心率 探针: 批1 成功"))
-        // Simulate the probe row landing in the cloud for the newest night.
-        server.hrRows += env.hrWritten
+        assertEquals(5, first.hrCount)
+        assertTrue(first.detail.contains("心率 已写1条（抽稀后共1条，批50）"))
         val second = runSleepWriteback(env, isScheduled = false)
         assertEquals(0, second.hrCount)
-        assertTrue(second.detail.contains("覆盖率>=90%"))
-        val third = runSleepWriteback(env, isScheduled = false)
-        assertTrue(third.detail.contains("心率 已标记跳过"))
+        assertTrue(second.detail.contains("心率 已标记跳过"))
     }
 
     @Test fun oldSyncLogJsonWithoutHrFailedCountStillDecodes() {
