@@ -23,6 +23,9 @@
     <string name="login_privacy">您的密碼僅傳送至 Xiaomi 用於登入。帳戶權杖僅儲存於此裝置，絕不會與第三方分享。</string>
     <string name="login_verify_identity">驗證身分</string>
     <string name="login_check_email">請查看電子郵件</string>
+    <string name="login_check_sms">請查看簡訊</string>
+    <string name="login_use_sms">改用簡訊驗證碼</string>
+    <string name="login_use_email">改用電子郵件驗證碼</string>
     <string name="login_code_sent">我們已向您的 Mi Account 傳送驗證碼。</string>
     <string name="login_code_sent_to">我們已傳送驗證碼至\n%s</string>
     <string name="login_verify">驗證</string>

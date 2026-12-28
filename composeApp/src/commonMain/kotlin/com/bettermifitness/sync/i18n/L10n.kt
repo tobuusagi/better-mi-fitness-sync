@@ -65,6 +65,9 @@ object L10n {
     val loginPrivacy get() = MR.strings.login_privacy
     val loginVerifyIdentity get() = MR.strings.login_verify_identity
     val loginCheckEmail get() = MR.strings.login_check_email
+    val loginCheckSms get() = MR.strings.login_check_sms
+    val loginUseSms get() = MR.strings.login_use_sms
+    val loginUseEmail get() = MR.strings.login_use_email
     val loginCodeSent get() = MR.strings.login_code_sent
     val loginCodeSentTo get() = MR.strings.login_code_sent_to
     val loginVerify get() = MR.strings.login_verify

@@ -3,6 +3,8 @@ package com.mifitness.miclient.auth
 import kotlin.random.Random
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
@@ -54,6 +56,21 @@ object PassportAuthUtils {
     }
 
     /**
+     * Masked verification target for the OTP step. CN accounts sign in with a
+     * phone number and may have no email channel at all, so a bare number is
+     * masked as a phone (138****5678) instead of falling through unmasked.
+     */
+    fun inferMaskedTarget(account: String): String {
+        val trimmed = account.trim()
+        if (trimmed.contains("@")) return inferMaskedEmail(trimmed)
+        val digits = trimmed.filter { it.isDigit() }
+        if (digits.length >= 7 && digits.length == trimmed.removePrefix("+").length) {
+            return digits.take(3) + "****" + digits.takeLast(4)
+        }
+        return trimmed
+    }
+
+    /**
      * Classifies a non-zero passToken-refresh `serviceLogin` code.
      *
      * Only 70016 (authenticate failed) means the passToken is dead and only a fresh
@@ -66,6 +83,9 @@ object PassportAuthUtils {
         if (code == 70016) MiAuthException.Kind.InvalidCredential else MiAuthException.Kind.StsFailed
 
     fun friendlyLoginError(code: Int, desc: String): String = when (code) {
+        // APK RESULT_CODE_USERNAME: distinct not-registered outcome,
+        // reached once any picture captcha has been solved.
+        20003 -> "This phone number or email is not registered with Xiaomi. Check it and try again."
         70016 -> "Incorrect email or password, or too many attempts. Wait a few minutes and try again."
         70022 -> "Login rate-limited by Xiaomi. Wait a few minutes, or use browser login."
         81003 -> "Captcha required — use the browser login flow instead."
@@ -74,8 +94,40 @@ object PassportAuthUtils {
     }
 
     fun friendlySendOtpError(code: Int, desc: String): String = when (code) {
-        70022 -> "Email OTP is rate-limited by Xiaomi. Wait a while or use browser login."
-        else -> "Could not send verification email (code $code): $desc"
+        70022 -> "Verification code is rate-limited by Xiaomi. Wait a while or use browser login."
+        else -> "Could not send verification code (code $code): $desc"
+    }
+
+    /**
+     * Parses `identity/list` options into verification channels.
+     *
+     * Xiaomi reports the channels an account can actually verify with as
+     * flag values: 4 = phone (SMS), 8 = email. Assuming email for every
+     * account breaks phone-primary accounts (common on CN), where the email
+     * code is sent but verification is rejected. Unknown flags are ignored;
+     * an empty/unparseable response yields an empty list so callers can fall
+     * back to their previous default instead of guessing here.
+     */
+    fun parseIdentityOptions(body: String): List<OtpChannel> {
+        val obj = try {
+            json.parseToJsonElement(stripJsonPrefix(body)).jsonObject
+        } catch (_: Exception) {
+            return emptyList()
+        }
+        val options = try {
+            obj["options"]?.jsonArray
+        } catch (_: Exception) {
+            null
+        } ?: return emptyList()
+        val flags = options.mapNotNull { element ->
+            try {
+                element.jsonPrimitive.intOrNull
+                    ?: element.jsonPrimitive.content.toIntOrNull()
+            } catch (_: Exception) {
+                null
+            }
+        }.toSet()
+        return OtpChannel.entries.filter { it.flag in flags }
     }
 
     fun friendlyCaptchaError(code: Int, desc: String): String = when (code) {
@@ -104,17 +156,25 @@ object PassportAuthUtils {
      */
     fun setCookieValue(setCookieHeaders: List<String>, name: String): String? {
         for (header in setCookieHeaders) {
-            val firstPair = header.substringBefore(';').trim()
-            val eq = firstPair.indexOf('=')
-            if (eq <= 0) continue
-            if (!firstPair.substring(0, eq).trim().equals(name, ignoreCase = true)) continue
-            if (Regex("max-age\\s*=\\s*0(\\D|$)", RegexOption.IGNORE_CASE).containsMatchIn(header)) continue
-            val value = firstPair.substring(eq + 1).trim().trim('"')
-            if (value.lowercase() in DEAD_COOKIE_VALUES) continue
-            return value
+            // Some engines (iOS/Darwin) merge several cookies into one
+            // Set-Cookie header: "a=1; Path=/, ick=2; Path=/". Split on
+            // ", name=" boundaries only, so an Expires date comma
+            // ("Wed, 21 Oct ...") never starts a new cookie.
+            for (cookie in header.split(MERGED_COOKIE_BOUNDARY)) {
+                val firstPair = cookie.substringBefore(';').trim()
+                val eq = firstPair.indexOf('=')
+                if (eq <= 0) continue
+                if (!firstPair.substring(0, eq).trim().equals(name, ignoreCase = true)) continue
+                if (Regex("""max-age\s*=\s*0(\D|$)""", RegexOption.IGNORE_CASE).containsMatchIn(cookie)) continue
+                val value = firstPair.substring(eq + 1).trim().trim('"')
+                if (value.lowercase() in DEAD_COOKIE_VALUES) continue
+                return value
+            }
         }
         return null
     }
+
+    private val MERGED_COOKIE_BOUNDARY = Regex(""",\s*(?=[A-Za-z0-9!#$%&'*+\-.^_`|~]+=)""")
 
     fun parseJsonField(jsonString: String, field: String): String {
         return try {

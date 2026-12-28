@@ -63,6 +63,27 @@ class PassportAuthUtilsTest {
     }
 
     @Test
+    fun parseIdentityOptions_phoneOnlyAccount() {
+        // CN phone-primary accounts may offer no email channel at all.
+        assertEquals(
+            listOf(OtpChannel.Phone),
+            PassportAuthUtils.parseIdentityOptions("""&&&START&&&{"code":0,"options":[4]}"""),
+        )
+        assertEquals(
+            listOf(OtpChannel.Phone, OtpChannel.Email),
+            PassportAuthUtils.parseIdentityOptions("""{"options":[8,4,99]}"""),
+        )
+        assertEquals(emptyList(), PassportAuthUtils.parseIdentityOptions("not json"))
+        assertEquals(emptyList(), PassportAuthUtils.parseIdentityOptions("""{"code":0}"""))
+    }
+
+    @Test
+    fun inferMaskedTarget_masksPhoneAndEmail() {
+        assertEquals("138****5678", PassportAuthUtils.inferMaskedTarget("13812345678"))
+        assertEquals("tes***@example.com", PassportAuthUtils.inferMaskedTarget("test@example.com"))
+    }
+
+    @Test
     fun friendlyLoginError_mapsKnownCodes() {
         assertTrue(PassportAuthUtils.friendlyLoginError(70016, "x").contains("password", ignoreCase = true))
         assertTrue(PassportAuthUtils.friendlyLoginError(70022, "x").contains("rate", ignoreCase = true))

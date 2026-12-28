@@ -23,6 +23,9 @@
     <string name="login_privacy">Your password is only sent to Xiaomi to sign in. Account tokens stay on this device and are never shared with third parties.</string>
     <string name="login_verify_identity">Verify your identity</string>
     <string name="login_check_email">Check your email</string>
+    <string name="login_check_sms">Check your text messages</string>
+    <string name="login_use_sms">Use SMS code instead</string>
+    <string name="login_use_email">Use email code instead</string>
     <string name="login_code_sent">We sent a verification code to your Mi Account.</string>
     <string name="login_code_sent_to">We sent a verification code to\n%s</string>
     <string name="login_verify">Verify</string>

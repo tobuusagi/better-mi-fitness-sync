@@ -64,6 +64,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.bettermifitness.sync.i18n.L10n
+import com.mifitness.miclient.auth.OtpChannel
 import com.bettermifitness.sync.platform.getPlainText
 import com.bettermifitness.sync.platform.loginKeyboardOptions
 import com.bettermifitness.sync.platform.setPlainText
@@ -104,6 +105,9 @@ fun LoginScreen(onLoginSuccess: () -> Unit) {
 
         LoginStep.Otp -> OtpStep(
             maskedTarget = state.otpMaskedTarget,
+            channel = state.otpChannel,
+            canSwitchChannel = state.otpChannels.size > 1,
+            onSwitchChannel = viewModel::switchOtpChannel,
             isLoading = state.isLoading,
             errorMessage = state.errorMessage,
             onVerify = viewModel::verifyOtp,
@@ -255,6 +259,9 @@ private const val OTP_LENGTH = 6
 @Composable
 private fun OtpStep(
     maskedTarget: String,
+    channel: OtpChannel,
+    canSwitchChannel: Boolean,
+    onSwitchChannel: () -> Unit,
     isLoading: Boolean,
     errorMessage: String?,
     onVerify: (String) -> Unit,
@@ -311,7 +318,9 @@ private fun OtpStep(
             }
             Spacer(Modifier.height(16.dp))
             Text(
-                L10n.string(L10n.loginCheckEmail),
+                L10n.string(
+                    if (channel == OtpChannel.Phone) L10n.loginCheckSms else L10n.loginCheckEmail,
+                ),
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface,
@@ -431,6 +440,15 @@ private fun OtpStep(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 TextButton(onClick = onResend, enabled = !isLoading) { Text(L10n.string(L10n.loginResend)) }
+            }
+            if (canSwitchChannel) {
+                TextButton(onClick = onSwitchChannel, enabled = !isLoading) {
+                    Text(
+                        L10n.string(
+                            if (channel == OtpChannel.Phone) L10n.loginUseEmail else L10n.loginUseSms,
+                        ),
+                    )
+                }
             }
             TextButton(onClick = onTrouble, enabled = !isLoading) {
                 Text(L10n.string(L10n.loginBrowserTrouble), textAlign = TextAlign.Center)

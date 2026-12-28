@@ -9,6 +9,10 @@ import com.bettermifitness.sync.i18n.L10n
 import com.mifitness.miclient.auth.LoginResult
 import com.mifitness.miclient.auth.MiAuth
 import com.mifitness.miclient.auth.MiCredentials
+import com.mifitness.miclient.auth.OtpChannel
+import com.mifitness.miclient.auth.OtpSendCaptcha
+import com.mifitness.miclient.auth.PictureCaptcha
+import com.mifitness.miclient.auth.SendOtpResult
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -28,6 +32,8 @@ data class LoginUiState(
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
     val otpMaskedTarget: String = "",
+    val otpChannels: List<OtpChannel> = listOf(OtpChannel.Email),
+    val otpChannel: OtpChannel = OtpChannel.Email,
     val loginSucceeded: Boolean = false,
     val browserLoginUrl: String = "",
     val captchaImage: ByteArray? = null,
@@ -46,7 +52,27 @@ class LoginViewModel(
         field = MutableStateFlow(LoginUiState())
 
     private var otpChallenge: LoginResult.OtpRequired? = null
-    private var captchaChallenge: LoginResult.CaptchaRequired? = null
+
+    /**
+     * The picture challenge on the Captcha step, whichever leg issued it:
+     * password login ([LoginResult.CaptchaRequired]) or an OTP send gated
+     * by a captcha ([OtpSendCaptcha]). One step, one refresh, one submit.
+     */
+    private var captchaChallenge: PictureCaptcha? = null
+
+    /**
+     * OTP-send captcha return context: Back returns to OTP only when a
+     * code was already sent (resend or channel switch); on the first
+     * send no code exists yet, so Back goes to credentials.
+     */
+    private var otpCaptchaBackToOtp: Boolean = false
+    private var otpCaptchaSentMessage: String? = null
+
+    private fun clearCaptchaChallenge() {
+        captchaChallenge = null
+        otpCaptchaBackToOtp = false
+        otpCaptchaSentMessage = null
+    }
 
     /**
      * When true, Back on browser returns to OTP (user chose browser from OTP).
@@ -77,57 +103,7 @@ class LoginViewModel(
                         otpChallenge = null
                         enterCaptchaChallenge(result, errorMessage = null)
                     }
-                    is LoginResult.OtpRequired -> {
-                        otpChallenge = result
-                        captchaChallenge = null
-                        // No email OTP exists when notificationUrl is blank (captcha
-                        // or 2FA gate): with no OTP to send, browser is the only path.
-                        // A real OTP challenge always carries notificationUrl.
-                        if (result.notificationUrl.isBlank()) {
-                            browserBackGoesToOtp = false
-                            otpChallenge = null
-                            captchaChallenge = null
-                            val url = browserLoginUrl()
-                            uiState.update {
-                                it.copy(
-                                    isLoading = false,
-                                    step = LoginStep.BrowserFallback,
-                                    otpMaskedTarget = "",
-                                    browserLoginUrl = url,
-                                    errorMessage = L10n.text(L10n.loginBrowserRequired),
-                                )
-                            }
-                            return@launch
-                        }
-                        try {
-                            result.sendOtp()
-                            browserBackGoesToOtp = false
-                            uiState.update {
-                                it.copy(
-                                    isLoading = false,
-                                    step = LoginStep.Otp,
-                                    otpMaskedTarget = result.maskedTarget,
-                                    errorMessage = null,
-                                )
-                            }
-                        } catch (e: Exception) {
-                            // OTP email send failed (rate limit): browser bypasses
-                            // OTP with the trusted id, so it is the correct fallback.
-                            browserBackGoesToOtp = false
-                            otpChallenge = null
-                            captchaChallenge = null
-                            val url = browserLoginUrl()
-                            uiState.update {
-                                it.copy(
-                                    isLoading = false,
-                                    step = LoginStep.BrowserFallback,
-                                    otpMaskedTarget = "",
-                                    browserLoginUrl = url,
-                                    errorMessage = e.message ?: L10n.text(L10n.loginSendCodeFailed),
-                                )
-                            }
-                        }
-                    }
+                    is LoginResult.OtpRequired -> enterOtpChallenge(result)
                 }
             } catch (e: Exception) {
                 uiState.update {
@@ -137,12 +113,118 @@ class LoginViewModel(
         }
     }
 
+    /**
+     * Parks an OTP challenge on the channel Xiaomi actually offers for this
+     * account. Email stays the default when both are offered; phone-only
+     * accounts (CN accounts may have no email option at all) go straight
+     * to SMS instead of a doomed email code. Send failure (rate limit)
+     * falls back to browser login, which bypasses OTP with the trusted id.
+     */
+    private suspend fun enterOtpChallenge(result: LoginResult.OtpRequired) {
+        otpChallenge = result
+        clearCaptchaChallenge()
+        browserBackGoesToOtp = false
+        // No OTP exists when notificationUrl is blank (captcha or 2FA gate):
+        // with no code to send, browser is the only path. A real OTP
+        // challenge always carries notificationUrl.
+        if (result.notificationUrl.isBlank()) {
+            otpChallenge = null
+            val url = browserLoginUrl()
+            uiState.update {
+                it.copy(
+                    isLoading = false,
+                    step = LoginStep.BrowserFallback,
+                    otpMaskedTarget = "",
+                    browserLoginUrl = url,
+                    errorMessage = L10n.text(L10n.loginBrowserRequired),
+                )
+            }
+            return
+        }
+        try {
+            val channels = result.availableChannels()
+            val channel = if (OtpChannel.Email in channels) {
+                OtpChannel.Email
+            } else {
+                channels.first()
+            }
+            // Park the OTP fields before sending: if Xiaomi gates the
+            // send behind a picture captcha, solving it lands on the OTP
+            // step with the target and channels already in place.
+            uiState.update {
+                it.copy(
+                    otpMaskedTarget = result.maskedTarget,
+                    otpChannels = channels,
+                    otpChannel = channel,
+                )
+            }
+            when (val sent = result.sendOtp(channel)) {
+                is SendOtpResult.Sent -> uiState.update {
+                    it.copy(isLoading = false, step = LoginStep.Otp, errorMessage = null)
+                }
+                is SendOtpResult.CaptchaRequired -> enterOtpSendCaptcha(
+                    challenge = sent.challenge,
+                    backToOtp = false,
+                    sentMessage = null,
+                )
+            }
+        } catch (e: Exception) {
+            otpChallenge = null
+            val url = browserLoginUrl()
+            uiState.update {
+                it.copy(
+                    isLoading = false,
+                    step = LoginStep.BrowserFallback,
+                    otpMaskedTarget = "",
+                    browserLoginUrl = url,
+                    errorMessage = e.message ?: L10n.text(L10n.loginSendCodeFailed),
+                )
+            }
+        }
+    }
+
+    /** Switches to the other offered verification channel and sends a fresh code on it. */
+    fun switchOtpChannel() {
+        val challenge = otpChallenge ?: return
+        val channel = uiState.value.otpChannels.firstOrNull { it != uiState.value.otpChannel }
+            ?: return
+        viewModelScope.launch {
+            uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            try {
+                when (val sent = challenge.sendOtp(channel)) {
+                    is SendOtpResult.Sent -> uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            otpChannel = channel,
+                            errorMessage = L10n.text(L10n.loginCodeResent),
+                        )
+                    }
+                    is SendOtpResult.CaptchaRequired -> enterOtpSendCaptcha(
+                        challenge = sent.challenge,
+                        backToOtp = true,
+                        sentMessage = L10n.text(L10n.loginCodeResent),
+                    )
+                }
+            } catch (e: Exception) {
+                uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = L10n.textFmt(L10n.loginResendFailed, e.message ?: ""),
+                    )
+                }
+            }
+        }
+    }
+
     fun verifyOtp(code: String) {
+        // A queued auto-submit must not verify after the user left OTP
+        // (e.g. chose browser recovery, which retains the challenge).
+        if (uiState.value.step != LoginStep.Otp) return
         val challenge = otpChallenge ?: return
         viewModelScope.launch {
             uiState.update { it.copy(isLoading = true, errorMessage = null) }
             try {
-                val credentials = challenge.verifyOtp(code)
+                val credentials = challenge.verifyOtp(code, uiState.value.otpChannel)
                 persistAndSucceed(credentials)
             } catch (e: Exception) {
                 val msg = e.message ?: L10n.text(L10n.loginVerificationFailed)
@@ -166,11 +248,20 @@ class LoginViewModel(
     }
 
     fun resendOtp() {
+        val challenge = otpChallenge ?: return
         viewModelScope.launch {
             uiState.update { it.copy(errorMessage = null) }
             try {
-                otpChallenge?.sendOtp()
-                uiState.update { it.copy(errorMessage = L10n.text(L10n.loginCodeResent)) }
+                when (val sent = challenge.sendOtp(uiState.value.otpChannel)) {
+                    is SendOtpResult.Sent -> uiState.update {
+                        it.copy(errorMessage = L10n.text(L10n.loginCodeResent))
+                    }
+                    is SendOtpResult.CaptchaRequired -> enterOtpSendCaptcha(
+                        challenge = sent.challenge,
+                        backToOtp = true,
+                        sentMessage = L10n.text(L10n.loginCodeResent),
+                    )
+                }
             } catch (e: Exception) {
                 uiState.update {
                     it.copy(errorMessage = L10n.textFmt(L10n.loginResendFailed, e.message ?: ""))
@@ -181,10 +272,14 @@ class LoginViewModel(
 
     /** Parks a picture challenge and loads its first image for the Captcha step. */
     private fun enterCaptchaChallenge(
-        challenge: LoginResult.CaptchaRequired,
+        challenge: PictureCaptcha,
         errorMessage: String?,
     ) {
         captchaChallenge = challenge
+        if (challenge !is OtpSendCaptcha) {
+            otpCaptchaBackToOtp = false
+            otpCaptchaSentMessage = null
+        }
         viewModelScope.launch {
             uiState.update {
                 it.copy(
@@ -210,6 +305,42 @@ class LoginViewModel(
                 }
             }
         }
+    }
+
+    /**
+     * Parks an OTP-send picture captcha on the shared Captcha step. The
+     * OTP challenge stays parked underneath: solving the picture retries
+     * the send on its session and lands on OTP entry. A captcha type the
+     * user cannot type keeps the browser path instead.
+     */
+    private suspend fun enterOtpSendCaptcha(
+        challenge: OtpSendCaptcha,
+        backToOtp: Boolean,
+        sentMessage: String?,
+        errorMessage: String? = null,
+    ) {
+        if (!challenge.isPictureCaptcha) {
+            clearCaptchaChallenge()
+            browserBackGoesToOtp = backToOtp && otpChallenge != null
+            if (!browserBackGoesToOtp) otpChallenge = null
+            val url = browserLoginUrl()
+            uiState.update {
+                it.copy(
+                    isLoading = false,
+                    step = LoginStep.BrowserFallback,
+                    otpMaskedTarget = if (browserBackGoesToOtp) it.otpMaskedTarget else "",
+                    browserLoginUrl = url,
+                    captchaImage = null,
+                    captchaIck = "",
+                    captchaLoading = false,
+                    errorMessage = L10n.text(L10n.loginBrowserRequired),
+                )
+            }
+            return
+        }
+        otpCaptchaBackToOtp = backToOtp
+        otpCaptchaSentMessage = sentMessage
+        enterCaptchaChallenge(challenge, errorMessage = errorMessage)
     }
 
     fun refreshCaptcha() {
@@ -240,79 +371,85 @@ class LoginViewModel(
             uiState.update { it.copy(errorMessage = L10n.text(L10n.loginCaptchaEmpty)) }
             return
         }
+        // ick may be blank when Xiaomi sent none with the picture; the
+        // official SDK still submits the typed code in that case.
         val ick = uiState.value.captchaIck
-        if (ick.isBlank()) {
-            uiState.update { it.copy(errorMessage = L10n.text(L10n.loginCaptchaLoadFailed)) }
-            return
-        }
         viewModelScope.launch {
             uiState.update { it.copy(isLoading = true, errorMessage = null) }
             try {
-                when (val result = challenge.submitCode(trimmed, ick)) {
-                    is LoginResult.Success -> persistAndSucceed(result.credentials)
-                    is LoginResult.CaptchaRequired -> {
-                        // Wrong code: park the fresh challenge and load a new picture.
-                        // Do NOT auto-route here — the user may have escaped to the
-                        // browser meanwhile; enterCaptchaChallenge owns that choice.
-                        enterCaptchaChallenge(
-                            result,
-                            errorMessage = L10n.text(L10n.loginCaptchaWrong),
-                        )
-                    }
-                    is LoginResult.OtpRequired -> {
-                        captchaChallenge = null
-                        otpChallenge = result
-                        browserBackGoesToOtp = false
-                        if (result.notificationUrl.isBlank()) {
-                            val url = browserLoginUrl()
-                            uiState.update {
-                                it.copy(
-                                    isLoading = false,
-                                    step = LoginStep.BrowserFallback,
-                                    otpMaskedTarget = "",
-                                    browserLoginUrl = url,
-                                    errorMessage = L10n.text(L10n.loginBrowserRequired),
+                when (challenge) {
+                    is LoginResult.CaptchaRequired ->
+                        when (val result = challenge.submitCode(trimmed, ick)) {
+                            is LoginResult.Success -> persistAndSucceed(result.credentials)
+                            is LoginResult.CaptchaRequired -> {
+                                // Wrong code: park the fresh challenge and load a new
+                                // picture. Do NOT auto-route here: the user may have
+                                // escaped to the browser meanwhile;
+                                // enterCaptchaChallenge owns that choice.
+                                enterCaptchaChallenge(
+                                    result,
+                                    errorMessage = L10n.text(L10n.loginCaptchaWrong),
                                 )
                             }
-                        } else {
-                            try {
-                                result.sendOtp()
+                            is LoginResult.OtpRequired -> enterOtpChallenge(result)
+                        }
+                    is OtpSendCaptcha ->
+                        when (val result = challenge.submitCode(trimmed, ick)) {
+                            is SendOtpResult.Sent -> {
+                                val sentMessage = otpCaptchaSentMessage
+                                clearCaptchaChallenge()
                                 uiState.update {
                                     it.copy(
                                         isLoading = false,
                                         step = LoginStep.Otp,
-                                        otpMaskedTarget = result.maskedTarget,
-                                        errorMessage = null,
-                                    )
-                                }
-                            } catch (e: Exception) {
-                                val url = browserLoginUrl()
-                                uiState.update {
-                                    it.copy(
-                                        isLoading = false,
-                                        step = LoginStep.BrowserFallback,
-                                        otpMaskedTarget = "",
-                                        browserLoginUrl = url,
-                                        errorMessage = e.message ?: L10n.text(L10n.loginSendCodeFailed),
+                                        otpChannel = challenge.channel,
+                                        errorMessage = sentMessage,
+                                        captchaImage = null,
+                                        captchaIck = "",
+                                        captchaLoading = false,
                                     )
                                 }
                             }
+                            is SendOtpResult.CaptchaRequired -> enterOtpSendCaptcha(
+                                challenge = result.challenge,
+                                backToOtp = otpCaptchaBackToOtp,
+                                sentMessage = otpCaptchaSentMessage,
+                                errorMessage = L10n.text(L10n.loginCaptchaWrong),
+                            )
                         }
-                    }
                 }
             } catch (e: Exception) {
-                uiState.update {
-                    it.copy(isLoading = false, errorMessage = e.message ?: L10n.text(L10n.loginFailed))
+                if (challenge is OtpSendCaptcha && uiState.value.step == LoginStep.Captcha) {
+                    // The picture session may be spent by the failed send:
+                    // load a fresh picture under the error so the next try
+                    // types a code that matches what is shown.
+                    enterCaptchaChallenge(
+                        challenge,
+                        errorMessage = e.message ?: L10n.text(L10n.loginSendCodeFailed),
+                    )
+                } else {
+                    uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            errorMessage = e.message ?: L10n.text(L10n.loginFailed),
+                        )
+                    }
                 }
             }
         }
     }
 
     fun goBackFromCaptcha() {
-        captchaChallenge = null
+        // An OTP-send captcha from resend/switch returns to the OTP step
+        // (the earlier code may still work); every other captcha backs
+        // out to credentials and drops its challenge.
+        val backToOtp = captchaChallenge is OtpSendCaptcha &&
+            otpCaptchaBackToOtp && otpChallenge != null
+        clearCaptchaChallenge()
+        if (!backToOtp) otpChallenge = null
         uiState.update {
             it.copy(
-                step = LoginStep.Credentials,
+                step = if (backToOtp) LoginStep.Otp else LoginStep.Credentials,
                 errorMessage = null,
                 captchaImage = null,
                 captchaIck = "",
@@ -452,7 +589,7 @@ class LoginViewModel(
 
     fun goBackToCredentials() {
         otpChallenge = null
-        captchaChallenge = null
+        clearCaptchaChallenge()
         browserBackGoesToOtp = false
         uiState.update {
             it.copy(
@@ -494,6 +631,8 @@ class LoginViewModel(
             }
             return
         }
+        otpChallenge = null
+        clearCaptchaChallenge()
         sessionManager.activate(effective)
         credentialsStore.saveCredentials(effective)
         // Pick the health cloud shard that actually holds the newest samples.

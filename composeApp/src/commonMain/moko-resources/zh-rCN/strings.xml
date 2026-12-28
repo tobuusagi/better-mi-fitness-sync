@@ -23,6 +23,9 @@
     <string name="login_privacy">您的密码仅发送至 Xiaomi 用于登录。账户令牌保存在此设备上，绝不会与第三方共享。</string>
     <string name="login_verify_identity">验证身份</string>
     <string name="login_check_email">请查看邮箱</string>
+    <string name="login_check_sms">请查看短信</string>
+    <string name="login_use_sms">改用短信验证码</string>
+    <string name="login_use_email">改用邮箱验证码</string>
     <string name="login_code_sent">我们已向您的 Mi Account 发送了验证码。</string>
     <string name="login_code_sent_to">我们已发送验证码至\n%s</string>
     <string name="login_verify">验证</string>
