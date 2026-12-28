@@ -9,6 +9,7 @@ import com.bettermifitness.sync.health.PixelSleepSession
 import com.bettermifitness.sync.health.miSleepCnDayStart
 import com.bettermifitness.sync.health.planMiSleepPilot
 import com.bettermifitness.sync.health.runMiSleepPilot
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.datetime.Instant
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
@@ -52,7 +53,12 @@ interface SleepWritebackEnv {
      */
     suspend fun heartRateOriginCounts(startMs: Long, endMs: Long): Map<String, Int> = emptyMap()
     suspend fun writeHeartRate(handle: SleepWritebackHandle, rows: List<JsonObject>)
-    suspend fun readCloudHeartRate(handle: SleepWritebackHandle, plan: MiSleepPilotPlan): List<JsonObject>
+    /** Cloud heart-rate rows in the sleep window (a night spans midnight). */
+    suspend fun readCloudHeartRate(
+        handle: SleepWritebackHandle,
+        startSeconds: Long,
+        endSeconds: Long,
+    ): List<JsonObject>
     suspend fun isHeartRateBackfilled(accountId: String, dayStartSeconds: Long): Boolean
     suspend fun markHeartRateBackfilled(accountId: String, dayStartSeconds: Long)
     /** Clear the local backfill flag when the day's heart-rate rows were deleted (overwrite). */
@@ -126,7 +132,7 @@ private fun diagnoseNight(
 }
 
 /** Outcome of one night's heart-rate backfill, with a log-ready detail. */
-internal enum class HeartRateBackfillOutcome { WROTE, FLAGGED, IN_CLOUD, NO_SAMPLES, FAILED }
+internal enum class HeartRateBackfillOutcome { WROTE, FLAGGED, IN_CLOUD, NO_SAMPLES, FAILED, PROBE, PROBE_SKIPPED }
 
 internal data class HeartRateBackfillResult(
     val outcome: HeartRateBackfillOutcome,
@@ -177,44 +183,29 @@ private fun heartRateStructureNote(cloudRows: List<JsonObject>, ourRow: JsonObje
     return if (note.length > 600) note.take(600) + "…" else note
 }
 
-private data class BatchedHeartRateWrite(
-    val writtenRows: Int,
-    val smallestBatch: Int,
-    val downgraded: Boolean,
-    val failure: Throwable?,
-)
-
 /**
- * Write rows in batches of at most 100; a rejected batch retries the same
- * rows at 10, then 1. Rows already accepted are never resent, and the
- * remaining rows keep the granularity that worked. A 1-row rejection ends
- * the night as failed with whatever partial progress was made.
+ * TEMPORARY probe mode (1000133): the 1000132 downgrade writer (100 -> 10
+ * -> 1, whole night) ran 35+ minutes without finishing, so this build only
+ * probes ONE night per round: each batch size tries a single batch and
+ * stops. Remove the probe (and restore a real writer at the granularity
+ * the probe finds) once code=-8 is characterised.
  */
-private suspend fun writeHeartRateBatched(
-    env: SleepWritebackEnv,
-    handle: SleepWritebackHandle,
-    rows: List<JsonObject>,
-): BatchedHeartRateWrite {
-    val tiers = listOf(100, 10, 1)
-    var tierIndex = 0
-    var index = 0
-    var smallestBatch = tiers.first()
-    var downgraded = false
-    while (index < rows.size) {
-        val size = minOf(tiers[tierIndex], rows.size - index)
-        try {
-            env.writeHeartRate(handle, rows.subList(index, index + size))
-            index += size
-            if (size < smallestBatch) smallestBatch = size
-        } catch (e: Exception) {
-            if (e is kotlinx.coroutines.CancellationException) throw e
-            val nextTier = tiers.indices.firstOrNull { it > tierIndex && tiers[it] < size }
-                ?: return BatchedHeartRateWrite(index, smallestBatch, downgraded, e)
-            tierIndex = nextTier
-            downgraded = true
-        }
-    }
-    return BatchedHeartRateWrite(index, smallestBatch, downgraded, null)
+internal const val HR_PROBE_MODE = true
+
+private val HR_PROBE_BATCH_SIZES = listOf(100, 50, 20, 10, 5, 1)
+
+/** Per-request cap for probe writes; the HTTP layer alone allows 60s. */
+private const val HR_PROBE_TIMEOUT_MS = 30_000L
+
+/** One probe per sync round, shared across nights. */
+internal class HeartRateProbeState {
+    var used: Boolean = false
+}
+
+/** Short probe label: the server code when present, else the exception. */
+private fun Throwable.probeLabel(): String {
+    val code = Regex("code=(-?\\d+)").find(message.orEmpty())?.groupValues?.get(1)
+    return if (code != null) "code=$code" else logLabel()
 }
 
 /**
@@ -229,6 +220,7 @@ private suspend fun backfillHeartRate(
     accountId: String,
     plan: MiSleepPilotPlan,
     sessions: List<PixelSleepSession>,
+    probeState: HeartRateProbeState,
 ): HeartRateBackfillResult {
     val day = plan.dayStartSeconds
     val alreadyFlagged = try {
@@ -239,34 +231,32 @@ private suspend fun backfillHeartRate(
     if (alreadyFlagged) {
         return HeartRateBackfillResult(HeartRateBackfillOutcome.FLAGGED, "已标记跳过")
     }
+    if (HR_PROBE_MODE && probeState.used) {
+        return HeartRateBackfillResult(HeartRateBackfillOutcome.PROBE_SKIPPED, "探针轮跳过")
+    }
     val startMs = sessions.minOf { it.startMs }
     val endMs = sessions.maxOf { it.endMs }
     val startSeconds = startMs / 1_000
     val endSeconds = endMs / 1_000
     var cloudReadNote = ""
     val cloudRows = try {
-        env.readCloudHeartRate(handle, plan)
+        env.readCloudHeartRate(handle, startSeconds, endSeconds)
     } catch (e: Exception) {
         if (e is kotlinx.coroutines.CancellationException) throw e
         cloudReadNote = "（云端心率读失败 ${e.logLabel()}）"
         emptyList()
     }
-    val ownCloudRows = cloudRows.count { row ->
+    val ownCloudTimes = cloudRows.mapNotNull { row ->
         val sid = (row["sid"] as? JsonPrimitive)?.content
         val time = (row["time"] as? JsonPrimitive)?.longOrNull
-        sid == com.bettermifitness.sync.health.PIXEL_IMPORT_SOURCE &&
+        if (sid == com.bettermifitness.sync.health.PIXEL_IMPORT_SOURCE &&
             time != null && time in startSeconds..endSeconds
-    }
-    if (ownCloudRows > 0) {
-        try {
-            env.markHeartRateBackfilled(accountId, day)
-        } catch (e: Exception) {
+        ) {
+            time
+        } else {
+            null
         }
-        return HeartRateBackfillResult(
-            HeartRateBackfillOutcome.IN_CLOUD,
-            "云端已有(${ownCloudRows}行)",
-        )
-    }
+    }.toSet()
     val samples = try {
         env.readHeartRate(startMs, endMs)
             .filter { it.bpm in 20..250 }
@@ -297,37 +287,59 @@ private suspend fun backfillHeartRate(
             "样本0（$origins）$cloudReadNote",
         )
     }
-    val rows = samples.map { miVitalRow(it.timeSeconds, it.bpm) }
-    val structure = heartRateStructureNote(cloudRows, rows.first(), rows.size)
-    val batched = writeHeartRateBatched(env, handle, rows)
-    val failure = batched.failure
-    if (failure != null) {
-        // Partial progress is real: rows already accepted stay in the cloud,
-        // the flag is NOT marked, and the next run's alreadyInCloud check
-        // (any own row in the window) may then misjudge the night complete.
-        val partialNote = if (batched.writtenRows > 0) {
-            " 注意:部分行已落地，下轮云端已有判定可能误判整晚完成"
-        } else {
-            ""
+    // Coverage gate: a night counts as done only when our cloud rows cover
+    // at least 90% of this night's samples. Any-single-row (the old rule)
+    // misjudged partially written nights as complete after the killed
+    // 1000132 round may have landed some rows.
+    val covered = samples.count { it.timeSeconds in ownCloudTimes }
+    val coverageNote = "云端已有我们行 $covered/样本 ${samples.size}"
+    if (covered * 10 >= samples.size * 9) {
+        try {
+            env.markHeartRateBackfilled(accountId, day)
+        } catch (e: Exception) {
         }
         return HeartRateBackfillResult(
-            HeartRateBackfillOutcome.FAILED,
-            "写失败 已写${batched.writtenRows}/${rows.size}行 " +
-                "分批试写至1行仍 ${failure.logLabel()}$partialNote $structure$cloudReadNote",
+            HeartRateBackfillOutcome.IN_CLOUD,
+            "$coverageNote（覆盖率>=90%）$cloudReadNote",
         )
     }
-    try {
-        env.markHeartRateBackfilled(accountId, day)
-    } catch (e: Exception) {
+    val pending = samples.filter { it.timeSeconds !in ownCloudTimes }
+    val rows = pending.map { miVitalRow(it.timeSeconds, it.bpm) }
+    val structure = heartRateStructureNote(cloudRows, rows.first(), rows.size)
+    if (!HR_PROBE_MODE) {
+        // Probe off: no real writer in this build; report and move on.
+        return HeartRateBackfillResult(
+            HeartRateBackfillOutcome.FAILED,
+            "写失败 探针模式已关且无正式写入器 $coverageNote $structure$cloudReadNote",
+        )
     }
-    val batchNote = if (batched.downgraded) {
-        "（分批降至${batched.smallestBatch}行/批） $structure"
-    } else {
-        "（批${batched.smallestBatch}）"
+    probeState.used = true
+    val attempts = mutableListOf<String>()
+    val sizes = HR_PROBE_BATCH_SIZES.map { minOf(it, rows.size) }.distinct()
+    for (size in sizes) {
+        val outcome = try {
+            val done = withTimeoutOrNull(HR_PROBE_TIMEOUT_MS) {
+                env.writeHeartRate(handle, rows.take(size))
+                true
+            }
+            if (done == null) "超时${HR_PROBE_TIMEOUT_MS / 1_000}s" else null
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            e.probeLabel()
+        }
+        if (outcome == null) {
+            attempts += "批$size 成功"
+            return HeartRateBackfillResult(
+                HeartRateBackfillOutcome.PROBE,
+                "探针: ${attempts.joinToString(", ")}（已写${size}行，不写剩余${rows.size - size}行、不标记）" +
+                    " $coverageNote $structure$cloudReadNote",
+            )
+        }
+        attempts += "批$size $outcome"
     }
     return HeartRateBackfillResult(
-        HeartRateBackfillOutcome.WROTE,
-        "已写${rows.size}条$batchNote$cloudReadNote",
+        HeartRateBackfillOutcome.FAILED,
+        "探针: ${attempts.joinToString(", ")}（全部失败） $coverageNote $structure$cloudReadNote",
     )
 }
 
@@ -425,6 +437,7 @@ suspend fun runSleepWriteback(env: SleepWritebackEnv, isScheduled: Boolean): Sle
     var remaining = 0
     val skipDetails = mutableListOf<String>()
     val detailLines = mutableListOf<String>()
+    val probeState = HeartRateProbeState()
     if (confirmNote.isNotEmpty()) detailLines += confirmNote
     for ((index, pair) in nights.withIndex()) {
         if (newCount >= maxNew) {
@@ -442,7 +455,7 @@ suspend fun runSleepWriteback(env: SleepWritebackEnv, isScheduled: Boolean): Sle
         }
         detailLines += diagnoseNight(plan, detail)
         suspend fun backfill() {
-            val result = backfillHeartRate(env, handle, accountId, plan, daySessions)
+            val result = backfillHeartRate(env, handle, accountId, plan, daySessions, probeState)
             detailLines += "$label:心率 ${result.detail}"
             when (result.outcome) {
                 HeartRateBackfillOutcome.WROTE -> hrCount++

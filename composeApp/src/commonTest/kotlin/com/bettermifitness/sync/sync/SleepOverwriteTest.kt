@@ -152,8 +152,9 @@ class SleepOverwriteTest {
         }
         override suspend fun readCloudHeartRate(
             handle: SleepWritebackHandle,
-            plan: MiSleepPilotPlan,
-        ): List<JsonObject> = server.protocol.readHeartRateRows(plan)
+            startSeconds: Long,
+            endSeconds: Long,
+        ): List<JsonObject> = server.protocol.readHeartRateRowsInWindow(startSeconds, endSeconds)
         override suspend fun isHeartRateBackfilled(accountId: String, dayStartSeconds: Long): Boolean =
             dayStartSeconds in hrBackfilledDays
         override suspend fun markHeartRateBackfilled(accountId: String, dayStartSeconds: Long) {

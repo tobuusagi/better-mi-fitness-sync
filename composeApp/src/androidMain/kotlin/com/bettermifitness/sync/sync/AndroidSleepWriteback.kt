@@ -116,10 +116,12 @@ internal class AndroidSleepWritebackEnv(
 
     override suspend fun readCloudHeartRate(
         handle: SleepWritebackHandle,
-        plan: MiSleepPilotPlan,
+        startSeconds: Long,
+        endSeconds: Long,
     ): List<JsonObject> {
         val client = (handle as AndroidHandle).client
-        return cnSleepProtocol(client, readOnly = true).readHeartRateRows(plan)
+        return cnSleepProtocol(client, readOnly = true)
+            .readHeartRateRowsInWindow(startSeconds, endSeconds)
     }
 
     override suspend fun isHeartRateBackfilled(accountId: String, dayStartSeconds: Long): Boolean =
