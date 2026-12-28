@@ -12,6 +12,7 @@ import com.bettermifitness.sync.health.runMiSleepPilot
 import kotlinx.datetime.Instant
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -139,6 +140,83 @@ private fun Throwable.logLabel(): String {
     return if (text.length > 120) text.take(120) + "…" else text
 }
 
+/** Field names of a row's `value` payload, without any values. */
+private fun valueFieldNames(row: JsonObject): String {
+    val value = row["value"] ?: return "无value"
+    val obj = when (value) {
+        is JsonObject -> value
+        is JsonPrimitive -> try {
+            Json.parseToJsonElement(value.content) as? JsonObject
+        } catch (e: Exception) {
+            null
+        }
+        else -> null
+    } ?: return "value不可解析"
+    return obj.keys.sorted().joinToString(",")
+}
+
+/**
+ * Structural comparison for the log: top-level and value field names of a
+ * real cloud heart-rate row (non-our sid) versus our row. Non-numeric
+ * metadata values (sid/zone/tag) are kept; bpm values and timestamps are
+ * never logged.
+ */
+private fun heartRateStructureNote(cloudRows: List<JsonObject>, ourRow: JsonObject, totalRows: Int): String {
+    val ours = "我们顶层[${ourRow.keys.sorted().joinToString(",")}] " +
+        "value[${valueFieldNames(ourRow)}] 共${totalRows}行"
+    val real = cloudRows.firstOrNull { row ->
+        (row["sid"] as? JsonPrimitive)?.content !=
+            com.bettermifitness.sync.health.PIXEL_IMPORT_SOURCE
+    } ?: return "结构: 云端无真实行; $ours"
+    val meta = listOf("sid", "zone_offset", "zone_name", "tag").mapNotNull { key ->
+        val v = (real[key] as? JsonPrimitive)?.content ?: return@mapNotNull null
+        "$key=${v.take(40)}"
+    }.joinToString(" ")
+    val note = "结构: 云端真实行 $meta 顶层[${real.keys.sorted().joinToString(",")}] " +
+        "value[${valueFieldNames(real)}]; $ours"
+    return if (note.length > 600) note.take(600) + "…" else note
+}
+
+private data class BatchedHeartRateWrite(
+    val writtenRows: Int,
+    val smallestBatch: Int,
+    val downgraded: Boolean,
+    val failure: Throwable?,
+)
+
+/**
+ * Write rows in batches of at most 100; a rejected batch retries the same
+ * rows at 10, then 1. Rows already accepted are never resent, and the
+ * remaining rows keep the granularity that worked. A 1-row rejection ends
+ * the night as failed with whatever partial progress was made.
+ */
+private suspend fun writeHeartRateBatched(
+    env: SleepWritebackEnv,
+    handle: SleepWritebackHandle,
+    rows: List<JsonObject>,
+): BatchedHeartRateWrite {
+    val tiers = listOf(100, 10, 1)
+    var tierIndex = 0
+    var index = 0
+    var smallestBatch = tiers.first()
+    var downgraded = false
+    while (index < rows.size) {
+        val size = minOf(tiers[tierIndex], rows.size - index)
+        try {
+            env.writeHeartRate(handle, rows.subList(index, index + size))
+            index += size
+            if (size < smallestBatch) smallestBatch = size
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            val nextTier = tiers.indices.firstOrNull { it > tierIndex && tiers[it] < size }
+                ?: return BatchedHeartRateWrite(index, smallestBatch, downgraded, e)
+            tierIndex = nextTier
+            downgraded = true
+        }
+    }
+    return BatchedHeartRateWrite(index, smallestBatch, downgraded, null)
+}
+
 /**
  * Write this night's heart rate after its sleep was verified.
  * Every exit carries a diagnostic detail for the sync log: heart rate
@@ -220,22 +298,36 @@ private suspend fun backfillHeartRate(
         )
     }
     val rows = samples.map { miVitalRow(it.timeSeconds, it.bpm) }
-    try {
-        env.writeHeartRate(handle, rows)
-    } catch (e: Exception) {
-        if (e is kotlinx.coroutines.CancellationException) throw e
+    val structure = heartRateStructureNote(cloudRows, rows.first(), rows.size)
+    val batched = writeHeartRateBatched(env, handle, rows)
+    val failure = batched.failure
+    if (failure != null) {
+        // Partial progress is real: rows already accepted stay in the cloud,
+        // the flag is NOT marked, and the next run's alreadyInCloud check
+        // (any own row in the window) may then misjudge the night complete.
+        val partialNote = if (batched.writtenRows > 0) {
+            " 注意:部分行已落地，下轮云端已有判定可能误判整晚完成"
+        } else {
+            ""
+        }
         return HeartRateBackfillResult(
             HeartRateBackfillOutcome.FAILED,
-            "写失败 ${e.logLabel()}$cloudReadNote",
+            "写失败 已写${batched.writtenRows}/${rows.size}行 " +
+                "分批试写至1行仍 ${failure.logLabel()}$partialNote $structure$cloudReadNote",
         )
     }
     try {
         env.markHeartRateBackfilled(accountId, day)
     } catch (e: Exception) {
     }
+    val batchNote = if (batched.downgraded) {
+        "（分批降至${batched.smallestBatch}行/批） $structure"
+    } else {
+        "（批${batched.smallestBatch}）"
+    }
     return HeartRateBackfillResult(
         HeartRateBackfillOutcome.WROTE,
-        "已写${rows.size}条$cloudReadNote",
+        "已写${rows.size}条$batchNote$cloudReadNote",
     )
 }
 

@@ -109,9 +109,12 @@ class SleepWritebackTest {
         var hrSamples: List<HeartRateSample> = emptyList(),
         var failHrWrite: Boolean = false,
         var originCounts: Map<String, Int> = emptyMap(),
+        var hrWriteMaxBatch: Int = Int.MAX_VALUE,
+        var hrFailAfterWritten: Int = -1,
     ) : SleepWritebackEnv {
         val ledger = MemoryLedger()
         val hrWritten = mutableListOf<JsonObject>()
+        val hrBatchAttempts = mutableListOf<Int>()
         val hrBackfilledDays = mutableSetOf<Long>()
         val handle = FakeHandle(accountId, host)
         override suspend fun loadArchiveSessions(): List<PixelSleepSession> = sessions
@@ -127,7 +130,12 @@ class SleepWritebackTest {
         override suspend fun heartRateOriginCounts(startMs: Long, endMs: Long): Map<String, Int> =
             originCounts
         override suspend fun writeHeartRate(handle: SleepWritebackHandle, rows: List<JsonObject>) {
-            check(!failHrWrite) { "Simulated heart rate write failure" }
+            hrBatchAttempts += rows.size
+            check(!failHrWrite) { "Heart rate write was not confirmed (code=-8)" }
+            check(rows.size <= hrWriteMaxBatch) { "Heart rate write was not confirmed (code=-8)" }
+            check(hrFailAfterWritten < 0 || hrWritten.size < hrFailAfterWritten) {
+                "Heart rate write was not confirmed (code=-8)"
+            }
             hrWritten += rows
         }
         override suspend fun readCloudHeartRate(
@@ -269,6 +277,77 @@ class SleepWritebackTest {
         assertTrue(summary.detail.contains("心率 写失败"))
         assertTrue(summary.summaryText().contains("心率失败 5 晚"))
         assertEquals(5, summary.toLogWriteback().hrFailedCount)
+    }
+
+
+    @Test fun heartRateBatchDowngradesUntilAccepted() = runBlocking {
+        val server = FakeServer()
+        val sessions = sessionsFor(30)
+        // 250 samples in the newest night only; the server rejects batches over 10.
+        val samples = (0 until 250).map { HeartRateSample(today - 3_000 + it * 10L, 60) }
+        val env = FakeEnv(
+            server, sessions, confirmed = true,
+            hrSamples = samples, hrWriteMaxBatch = 10,
+        )
+        val summary = runSleepWriteback(env, isScheduled = false)
+        assertEquals(1, summary.hrCount)
+        assertEquals(0, summary.hrFailedCount)
+        assertEquals(250, env.hrWritten.size)
+        // First attempt is a 100-row batch, then 10-row batches to the end.
+        assertEquals(100, env.hrBatchAttempts.first())
+        assertTrue(env.hrBatchAttempts.drop(1).all { it == 10 })
+        assertTrue(summary.detail.contains("已写250条（分批降至10行/批）"))
+        assertTrue(today in env.hrBackfilledDays)
+    }
+
+    @Test fun heartRateFailureReportsStructureAgainstRealCloudRow() = runBlocking {
+        val server = FakeServer()
+        val sessions = sessionsFor(30)
+        // A real watch heart-rate row already in the cloud for the newest day.
+        server.hrRows += buildJsonObject {
+            put("key", "heart_rate")
+            put("time", today + 3_600)
+            put("value", "{\"time\":${today + 3_600},\"bpm\":231,\"timezone\":32,\"extra_field\":1}")
+            put("zone_offset", 28_800)
+            put("zone_name", "Asia/Shanghai")
+            put("sid", "900613507")
+            put("tag", "watch_tag")
+            put("deleted", false)
+        }
+        val env = FakeEnv(
+            server, sessions, confirmed = true,
+            hrSamples = listOf(hrSampleFor(today)), failHrWrite = true,
+        )
+        val summary = runSleepWriteback(env, isScheduled = false)
+        assertEquals(1, summary.hrFailedCount)
+        assertTrue(summary.detail.contains("分批试写至1行仍"))
+        assertTrue(summary.detail.contains("code=-8"))
+        assertTrue(summary.detail.contains("云端真实行 sid=900613507"))
+        assertTrue(summary.detail.contains("tag=watch_tag"))
+        assertTrue(summary.detail.contains("extra_field"))
+        assertTrue(summary.detail.contains("我们顶层["))
+        assertTrue(summary.detail.contains("共1行"))
+        // No bpm values or timestamps in the diagnostic.
+        assertTrue(!summary.detail.contains("231"))
+        assertTrue(today !in env.hrBackfilledDays)
+    }
+
+    @Test fun heartRatePartialWriteKeepsFlagUnmarkedAndWarns() = runBlocking {
+        val server = FakeServer()
+        val sessions = sessionsFor(30)
+        // 25 samples; batches over 10 rejected, and everything fails once 10 landed.
+        val samples = (0 until 25).map { HeartRateSample(today - 3_000 + it * 10L, 60) }
+        val env = FakeEnv(
+            server, sessions, confirmed = true,
+            hrSamples = samples, hrWriteMaxBatch = 10, hrFailAfterWritten = 10,
+        )
+        val summary = runSleepWriteback(env, isScheduled = false)
+        assertEquals(0, summary.hrCount)
+        assertEquals(1, summary.hrFailedCount)
+        assertEquals(10, env.hrWritten.size)
+        assertTrue(summary.detail.contains("已写10/25行"))
+        assertTrue(summary.detail.contains("误判整晚完成"))
+        assertTrue(today !in env.hrBackfilledDays)
     }
 
     @Test fun heartRateNoSamplesReportsOriginCounts() = runBlocking {
