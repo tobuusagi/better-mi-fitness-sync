@@ -160,7 +160,9 @@ class SyncCoordinator(
                 else SleepWritebackSummary(
                     windowDays = it.windowDays, newCount = it.newCount,
                     existingCount = it.existingCount, skippedCount = it.skippedCount,
-                    hrCount = it.hrCount, hrFailedCount = it.hrFailedCount, remaining = it.remaining,
+                    hrCount = it.hrCount, hrFailedCount = it.hrFailedCount,
+                    dayHrCount = it.dayHrCount, dayHrFailedCount = it.dayHrFailedCount,
+                    dayHrDays = it.dayHrDays, remaining = it.remaining,
                     skipDetails = it.skipDetails, detail = it.detail,
                     autoConfirmed = it.autoConfirmed, skipReason = null,
                 ).summaryText()

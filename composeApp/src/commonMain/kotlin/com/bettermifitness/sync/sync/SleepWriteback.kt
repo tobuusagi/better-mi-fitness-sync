@@ -62,6 +62,14 @@ interface SleepWritebackEnv {
     suspend fun markHeartRateBackfilled(accountId: String, dayStartSeconds: Long)
     /** Clear the local backfill flag when the day's heart-rate rows were deleted (overwrite). */
     suspend fun clearHeartRateBackfilled(accountId: String, dayStartSeconds: Long)
+    /**
+     * Full-day heart-rate completion flag (mi_day_hr_v2 on Android), kept
+     * separate from the sleep-window flag above: the sleep flag only proves
+     * the sleep window was written. Defaults keep other implementers
+     * (overwrite preview, test fakes) compiling without a day stage.
+     */
+    suspend fun isDayHeartRateBackfilled(accountId: String, dayStartSeconds: Long): Boolean = false
+    suspend fun markDayHeartRateBackfilled(accountId: String, dayStartSeconds: Long) {}
     /** Cloud protocol for this handle (FakeServer protocol in tests). */
     fun sleepProtocol(handle: SleepWritebackHandle): MiSleepPilotProtocol
 }
@@ -73,6 +81,9 @@ data class SleepWritebackSummary(
     val skippedCount: Int,
     val hrCount: Int,
     val hrFailedCount: Int,
+    val dayHrCount: Int = 0,
+    val dayHrFailedCount: Int = 0,
+    val dayHrDays: Int = 0,
     val remaining: Int,
     val skipDetails: List<String>,
     val detail: String,
@@ -82,8 +93,13 @@ data class SleepWritebackSummary(
     fun summaryText(): String {
         if (skipReason != null) return "睡眠回写未运行：$skipReason。"
         val hrFailedPart = if (hrFailedCount > 0) "心率失败 $hrFailedCount 晚，" else ""
+        val dayHrPart = when {
+            dayHrFailedCount > 0 -> "全天心率已写 $dayHrCount 天，全天心率失败 $dayHrFailedCount 天，"
+            dayHrCount > 0 -> "全天心率已写 $dayHrCount 天，"
+            else -> ""
+        }
         val base = "睡眠回写：最近 $windowDays 天，新写 $newCount 晚，已有 $existingCount 晚，" +
-            "跳过 $skippedCount 晚，心率已写 $hrCount 晚，${hrFailedPart}还剩 $remaining 晚。"
+            "跳过 $skippedCount 晚，心率已写 $hrCount 晚，${hrFailedPart}${dayHrPart}还剩 $remaining 晚。"
         val confirmPart = if (autoConfirmed) "已按云端已有记录确认试点。" else ""
         val skipPart = if (skipDetails.isEmpty()) "" else {
             val shown = skipDetails.take(6)
@@ -317,6 +333,172 @@ private suspend fun backfillHeartRate(
     )
 }
 
+
+/** Outcome of one day's full-day heart-rate backfill, with a log-ready detail. */
+internal enum class DayHeartRateOutcome { WROTE, FLAGGED, IN_CLOUD, NO_SAMPLES, FAILED }
+
+internal data class DayHeartRateResult(
+    val outcome: DayHeartRateOutcome,
+    val detail: String,
+)
+
+/**
+ * Backfill one calendar day's heart rate (00:00 to 24:00 local), thinned
+ * to one row per minute, independent of whether the day has a Pixel sleep
+ * session or how its sleep classified. Watch rows already in the cloud win
+ * their minute buckets: a bucket a watch sid (900.../957..., other than
+ * our own import source) already occupies is never written over, so the
+ * Mi Fitness display merge cannot swap a watch reading for ours. Phone
+ * (hlth.gen_) rows do NOT count as occupying a bucket: they carry no
+ * per-minute heart-rate series (their buckets are still counted in the
+ * detail for the record). Completion uses the mi_day_hr_v2 flag, separate
+ * from the sleep-window flag; the coverage denominator excludes
+ * watch-occupied buckets, so a day the watch fully covered completes
+ * without a single write. Today is never marked: its data is still
+ * arriving, and the minute-bucket dedup makes every later round
+ * incremental.
+ */
+private suspend fun backfillDayHeartRate(
+    env: SleepWritebackEnv,
+    handle: SleepWritebackHandle,
+    accountId: String,
+    dayStartSeconds: Long,
+    isToday: Boolean,
+): DayHeartRateResult {
+    val day = dayStartSeconds
+    val alreadyFlagged = try {
+        env.isDayHeartRateBackfilled(accountId, day)
+    } catch (e: Exception) {
+        false
+    }
+    if (alreadyFlagged) {
+        return DayHeartRateResult(DayHeartRateOutcome.FLAGGED, "已标记跳过")
+    }
+    val startSeconds = day
+    val endSeconds = day + 86_400L
+    val startMs = startSeconds * 1_000
+    val endMs = endSeconds * 1_000
+    var cloudReadNote = ""
+    val cloudRows = try {
+        env.readCloudHeartRate(handle, startSeconds, endSeconds)
+    } catch (e: Exception) {
+        if (e is kotlinx.coroutines.CancellationException) throw e
+        cloudReadNote = "（云端心率读失败 ${e.logLabel()}）"
+        emptyList()
+    }
+    val ownBuckets = mutableSetOf<Long>()
+    val watchBuckets = mutableSetOf<Long>()
+    val genBuckets = mutableSetOf<Long>()
+    for (row in cloudRows) {
+        val sid = (row["sid"] as? JsonPrimitive)?.content
+        val time = (row["time"] as? JsonPrimitive)?.longOrNull ?: continue
+        if (time !in startSeconds until endSeconds) continue
+        when {
+            sid == com.bettermifitness.sync.health.PIXEL_IMPORT_SOURCE -> ownBuckets += time / 60
+            sid != null && sid.startsWith("hlth.gen_") -> genBuckets += time / 60
+            com.bettermifitness.sync.health.isWatchSid(sid) -> watchBuckets += time / 60
+        }
+    }
+    val samples = try {
+        env.readHeartRate(startMs, endMs)
+            .filter { it.bpm in 20..250 }
+            .sortedBy { it.timeSeconds }
+            .distinctBy { it.timeSeconds }
+    } catch (e: Exception) {
+        if (e is kotlinx.coroutines.CancellationException) throw e
+        return DayHeartRateResult(
+            DayHeartRateOutcome.FAILED,
+            "读样本失败 ${e.logLabel()}$cloudReadNote",
+        )
+    }
+    if (samples.isEmpty()) {
+        val origins = try {
+            val counts = env.heartRateOriginCounts(startMs, endMs)
+            if (counts.isEmpty()) {
+                "全来源: 无"
+            } else {
+                val shown = counts.entries.sortedByDescending { it.value }.take(6)
+                "全来源: " + shown.joinToString(", ") { "${it.key}=${it.value}" }
+            }
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            "来源统计失败 ${e.logLabel()}"
+        }
+        return DayHeartRateResult(
+            DayHeartRateOutcome.NO_SAMPLES,
+            "样本0（$origins）$cloudReadNote",
+        )
+    }
+    // One target row per minute bucket (first sample in the bucket), the
+    // same thinning as the sleep-window writer.
+    val targets = samples.groupBy { it.timeSeconds / 60 }.values.map { it.first() }
+    val watchHeld = targets.count { (it.timeSeconds / 60) in watchBuckets }
+    val ownHeld = targets.count { (it.timeSeconds / 60) in ownBuckets }
+    val genHeld = targets.count { (it.timeSeconds / 60) in genBuckets }
+    val genNote = if (genHeld > 0) "，gen行占${genHeld}分钟（不算占用）" else ""
+    val coverageNote = "目标${targets.size}分钟，手表占${watchHeld}分钟跳过，云端已有${ownHeld}分钟$genNote"
+    // Completion denominator: target buckets a watch does not already
+    // hold. A bucket we already hold counts toward coverage; a
+    // watch-held bucket is resolved by the watch and must not block
+    // completion.
+    val denominator = targets.filter { (it.timeSeconds / 60) !in watchBuckets }
+    if (denominator.isEmpty()) {
+        if (!isToday) {
+            try {
+                env.markDayHeartRateBackfilled(accountId, day)
+            } catch (e: Exception) {
+            }
+        }
+        return DayHeartRateResult(
+            DayHeartRateOutcome.IN_CLOUD,
+            "$coverageNote（全天手表占满）$cloudReadNote",
+        )
+    }
+    val coveredCount = denominator.count { (it.timeSeconds / 60) in ownBuckets }
+    if (coveredCount * 10 >= denominator.size * 9) {
+        if (!isToday) {
+            try {
+                env.markDayHeartRateBackfilled(accountId, day)
+            } catch (e: Exception) {
+            }
+        }
+        return DayHeartRateResult(
+            DayHeartRateOutcome.IN_CLOUD,
+            "$coverageNote（覆盖率>=90%）$cloudReadNote",
+        )
+    }
+    val pending = denominator.filter {
+        val bucket = it.timeSeconds / 60
+        bucket !in ownBuckets && bucket !in watchBuckets
+    }
+    val rows = pending.map { miVitalRow(it.timeSeconds, it.bpm) }
+    var written = 0
+    for (batch in rows.chunked(HR_WRITE_BATCH_SIZE)) {
+        try {
+            env.writeHeartRate(handle, batch)
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            val structure = heartRateStructureNote(cloudRows, rows.first(), rows.size)
+            return DayHeartRateResult(
+                DayHeartRateOutcome.FAILED,
+                "写失败 ${e.logLabel()}（已写$written/${rows.size}条） $coverageNote $structure$cloudReadNote",
+            )
+        }
+        written += batch.size
+    }
+    if (!isToday) {
+        try {
+            env.markDayHeartRateBackfilled(accountId, day)
+        } catch (e: Exception) {
+        }
+    }
+    val todayNote = if (isToday) "（今天不标记）" else ""
+    return DayHeartRateResult(
+        DayHeartRateOutcome.WROTE,
+        "已写${rows.size}条（$coverageNote，批$HR_WRITE_BATCH_SIZE）$todayNote$cloudReadNote",
+    )
+}
+
 /**
  * Backfill Pixel Watch sleep (+ heart rate) into Xiaomi cloud for the whole
  * sync window, newest night first. Never touches the normal Mi -> Health
@@ -507,6 +689,24 @@ suspend fun runSleepWriteback(env: SleepWritebackEnv, isScheduled: Boolean): Sle
             }
         }
     }
+    // Full-day heart-rate stage: every day in the window, independent of
+    // the sleep loop above (its quota, classifications and early break do
+    // not apply here). Days already covered are cheap (flag or cloud
+    // coverage), so the whole window is walked every round.
+    var dayHrCount = 0
+    var dayHrFailedCount = 0
+    var dayHrDays = 0
+    for (offset in 0 until windowDays) {
+        val day = todayStart - offset * 86_400L
+        dayHrDays++
+        val result = backfillDayHeartRate(env, handle, accountId, day, isToday = offset == 0)
+        detailLines += "${sleepDayLabel(day)}:全天心率 ${result.detail}"
+        when (result.outcome) {
+            DayHeartRateOutcome.WROTE -> dayHrCount++
+            DayHeartRateOutcome.FAILED -> dayHrFailedCount++
+            else -> Unit
+        }
+    }
     return SleepWritebackSummary(
         windowDays = windowDays,
         newCount = newCount,
@@ -514,6 +714,9 @@ suspend fun runSleepWriteback(env: SleepWritebackEnv, isScheduled: Boolean): Sle
         skippedCount = skippedCount,
         hrCount = hrCount,
         hrFailedCount = hrFailedCount,
+        dayHrCount = dayHrCount,
+        dayHrFailedCount = dayHrFailedCount,
+        dayHrDays = dayHrDays,
         remaining = remaining,
         skipDetails = skipDetails.take(6),
         detail = detailLines.joinToString("\n"),

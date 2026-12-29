@@ -133,6 +133,12 @@ internal class AndroidSleepWritebackEnv(
     override suspend fun clearHeartRateBackfilled(accountId: String, dayStartSeconds: Long) =
         PixelSleepArchive.clearHeartRateBackfilled(context, accountId, dayStartSeconds)
 
+    override suspend fun isDayHeartRateBackfilled(accountId: String, dayStartSeconds: Long): Boolean =
+        PixelSleepArchive.isDayHeartRateBackfilled(context, accountId, dayStartSeconds)
+
+    override suspend fun markDayHeartRateBackfilled(accountId: String, dayStartSeconds: Long) =
+        PixelSleepArchive.markDayHeartRateBackfilled(context, accountId, dayStartSeconds)
+
     override fun sleepProtocol(handle: SleepWritebackHandle): MiSleepPilotProtocol {
         val client = (handle as AndroidHandle).client
         return cnSleepProtocol(client)

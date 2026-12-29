@@ -116,6 +116,7 @@ class SleepWritebackTest {
         val hrWritten = mutableListOf<JsonObject>()
         val hrBatchAttempts = mutableListOf<Int>()
         val hrBackfilledDays = mutableSetOf<Long>()
+        val dayHrBackfilledDays = mutableSetOf<Long>()
         val handle = FakeHandle(accountId, host)
         override suspend fun loadArchiveSessions(): List<PixelSleepSession> = sessions
         override suspend fun activeSession(): SleepWritebackHandle? = if (active) handle else null
@@ -137,6 +138,9 @@ class SleepWritebackTest {
                 "Heart rate write was not confirmed (code=-8)"
             }
             hrWritten += rows
+            // Landed rows reach the fake cloud, like the real server: the
+            // full-day stage (and later rounds) must see them and dedup.
+            server.hrRows += rows
         }
         override suspend fun readCloudHeartRate(
             handle: SleepWritebackHandle,
@@ -150,6 +154,11 @@ class SleepWritebackTest {
         }
         override suspend fun clearHeartRateBackfilled(accountId: String, dayStartSeconds: Long) {
             hrBackfilledDays -= dayStartSeconds
+        }
+        override suspend fun isDayHeartRateBackfilled(accountId: String, dayStartSeconds: Long): Boolean =
+            dayStartSeconds in dayHrBackfilledDays
+        override suspend fun markDayHeartRateBackfilled(accountId: String, dayStartSeconds: Long) {
+            dayHrBackfilledDays += dayStartSeconds
         }
         override fun sleepProtocol(handle: SleepWritebackHandle): MiSleepPilotProtocol = server.protocol
     }
@@ -223,12 +232,15 @@ class SleepWritebackTest {
         val summary = runSleepWriteback(env, isScheduled = false)
         assertTrue(summary.skippedCount >= 1)
         assertTrue(summary.skipDetails.any { it.contains("已有手表睡眠数据") && it.contains("900613507") })
-        // The watch night was skipped, so no HR was written for it; the
-        // next five nights (the manual quota) each wrote their one sample.
-        val hrDays = env.hrWritten.map { (it["time"] as JsonPrimitive).long }.toSet()
-        assertTrue((watchDay + 3_600) !in hrDays)
+        // The sleep stage skipped the watch night: hrCount counts only
+        // the next five nights (the manual quota), one sample each. The
+        // full-day stage is separate: it writes every day's sample
+        // (25 days WROTE; the 5 sleep-written days read back as covered),
+        // including the watch day's, because day occupancy is judged
+        // from cloud heart-rate rows, not sleep rows.
         assertEquals(5, summary.hrCount)
-        assertEquals(5, env.hrWritten.size)
+        assertEquals(25, summary.dayHrCount)
+        assertEquals(30, env.hrWritten.size)
     }
 
     @Test fun phoneOnlyNightWithDailyGoesAppend() = runBlocking {
@@ -335,14 +347,18 @@ class SleepWritebackTest {
         assertEquals(100, env.hrWritten.size)
         assertTrue(first.detail.contains("已写100/130条"))
         assertTrue(today !in env.hrBackfilledDays)
-        // The landed rows reach the cloud; the next round writes only the
-        // 30 missing buckets and then marks the night.
-        server.hrRows += env.hrWritten
+        // The landed rows are already in the fake cloud (writeHeartRate
+        // lands them); the day stage's extra attempt also failed, counted
+        // separately. The next round writes only the 30 missing buckets
+        // and then marks the night.
+        assertEquals(1, first.dayHrFailedCount)
         env.hrFailAfterWritten = -1
         val second = runSleepWriteback(env, isScheduled = false)
         assertEquals(1, second.hrCount)
         assertEquals(0, second.hrFailedCount)
-        assertEquals(listOf(50, 50, 30, 30), env.hrBatchAttempts)
+        // Attempts: run 1 sleep 50/50/30(fail) + day stage 30(fail);
+        // run 2 sleep 30 (success), day stage fully covered, no attempt.
+        assertEquals(listOf(50, 50, 30, 30, 30), env.hrBatchAttempts)
         assertEquals(130, env.hrWritten.size)
         assertTrue(second.detail.contains("云端已有我们行 100/目标 130 分钟"))
         assertTrue(second.detail.contains("已写30条（抽稀后共130条，批50）"))
@@ -511,5 +527,139 @@ class SleepWritebackTest {
         }
         assertEquals("非中国区账号", runSleepWriteback(envWithNonCn, isScheduled = false).skipReason)
         assertEquals(0, server.raw.size)
+    }
+
+    private fun cloudHrRow(time: Long, sid: String): JsonObject = buildJsonObject {
+        put("key", "heart_rate")
+        put("time", time)
+        put("value", "{\"time\":$time,\"bpm\":60,\"timezone\":32}")
+        put("zone_offset", 28_800)
+        put("zone_name", "Asia/Shanghai")
+        put("sid", sid)
+        put("deleted", false)
+    }
+
+    @Test fun dayStageWritesDayWithoutSleepSession() = runBlocking {
+        val server = FakeServer()
+        // Sessions today and two days ago; yesterday has none. Yesterday
+        // still gets its full-day heart rate from the day stage.
+        val gapDay = today - 86_400L
+        val sessions = listOf(sessionFor(today), sessionFor(today - 2 * 86_400L))
+        val samples = (0 until 3).map { HeartRateSample(gapDay + 36_000 + it * 70L, 61) }
+        val env = FakeEnv(server, sessions, rangeDays = 3, confirmed = true, hrSamples = samples)
+        val summary = runSleepWriteback(env, isScheduled = false)
+        assertEquals(1, summary.dayHrCount)
+        assertEquals(0, summary.dayHrFailedCount)
+        assertEquals(3, summary.dayHrDays)
+        assertEquals(samples.map { it.timeSeconds }, env.hrWritten.map { (it["time"] as JsonPrimitive).long })
+        assertTrue(gapDay in env.dayHrBackfilledDays)
+        assertTrue(summary.detail.contains("全天心率 已写3条（目标3分钟，手表占0分钟跳过，云端已有0分钟"))
+        // The sleep stage never saw the gap day's samples (outside any
+        // session window and no session that day).
+        assertEquals(0, summary.hrCount)
+    }
+
+    @Test fun dayStageSkipsWatchOccupiedMinutes() = runBlocking {
+        val server = FakeServer()
+        val day = today - 86_400L
+        val sessions = sessionsFor(3)
+        // 10 targets 70s apart on the gap day; a Watch 5 already holds
+        // the first 4 minute buckets in the cloud.
+        val samples = (0 until 10).map { HeartRateSample(day + 36_000 + it * 70L, 61) }
+        for (sample in samples.take(4)) {
+            server.hrRows += cloudHrRow(sample.timeSeconds, "900613507")
+        }
+        val env = FakeEnv(server, sessions, rangeDays = 3, confirmed = true, hrSamples = samples)
+        val summary = runSleepWriteback(env, isScheduled = false)
+        assertEquals(1, summary.dayHrCount)
+        val writtenTimes = env.hrWritten.map { (it["time"] as JsonPrimitive).long }
+        assertEquals(samples.drop(4).map { it.timeSeconds }, writtenTimes)
+        assertTrue(summary.detail.contains("手表占4分钟跳过"))
+        assertTrue(day in env.dayHrBackfilledDays)
+    }
+
+    @Test fun dayStageGenRowsDoNotOccupyMinutes() = runBlocking {
+        val server = FakeServer()
+        val day = today - 86_400L
+        val sessions = sessionsFor(3)
+        // Phone (hlth.gen_) rows sit in the same buckets as all targets;
+        // they carry no per-minute heart-rate series, so the day stage
+        // still writes every target and notes the gen rows separately.
+        val samples = (0 until 3).map { HeartRateSample(day + 36_000 + it * 70L, 61) }
+        for (sample in samples) {
+            server.hrRows += cloudHrRow(sample.timeSeconds, "hlth.gen_108799103870997")
+        }
+        val env = FakeEnv(server, sessions, rangeDays = 3, confirmed = true, hrSamples = samples)
+        val summary = runSleepWriteback(env, isScheduled = false)
+        assertEquals(1, summary.dayHrCount)
+        assertEquals(samples.map { it.timeSeconds }, env.hrWritten.map { (it["time"] as JsonPrimitive).long })
+        assertTrue(summary.detail.contains("gen行占3分钟（不算占用）"))
+        assertTrue(day in env.dayHrBackfilledDays)
+    }
+
+    @Test fun dayAndSleepFlagsAreIndependent() = runBlocking {
+        val server = FakeServer()
+        val day = today - 86_400L
+        val sessions = sessionsFor(3)
+        val samples = listOf(hrSampleFor(day), HeartRateSample(day + 36_000, 61))
+        val env = FakeEnv(server, sessions, rangeDays = 3, confirmed = true, hrSamples = samples)
+        // Sleep flag pre-set for the gap day: the sleep stage skips, the
+        // day stage still writes both of the day's buckets.
+        env.hrBackfilledDays += day
+        val summary = runSleepWriteback(env, isScheduled = false)
+        assertTrue(summary.detail.contains("心率 已标记跳过"))
+        assertEquals(1, summary.dayHrCount)
+        assertTrue(day in env.dayHrBackfilledDays)
+        // Second run: the day flag now skips the day stage too.
+        val writtenBefore = env.hrWritten.size
+        val second = runSleepWriteback(env, isScheduled = false)
+        assertTrue(second.detail.contains("全天心率 已标记跳过"))
+        assertEquals(writtenBefore, env.hrWritten.size)
+    }
+
+    @Test fun dayCoverageDenominatorExcludesWatchBuckets() = runBlocking {
+        val server = FakeServer()
+        val day = today - 86_400L
+        val sessions = sessionsFor(3)
+        // 10 targets: a watch holds 5 buckets, our rows hold the other
+        // 5. Against the full 10 that is 50%, but the denominator
+        // excludes watch buckets, so coverage is 100% and the day
+        // completes with no write.
+        val samples = (0 until 10).map { HeartRateSample(day + 36_000 + it * 70L, 61) }
+        for (sample in samples.take(5)) {
+            server.hrRows += cloudHrRow(sample.timeSeconds, "900613507")
+        }
+        for (sample in samples.drop(5)) {
+            server.hrRows += cloudHrRow(sample.timeSeconds, PIXEL_IMPORT_SOURCE)
+        }
+        val env = FakeEnv(server, sessions, rangeDays = 3, confirmed = true, hrSamples = samples)
+        val summary = runSleepWriteback(env, isScheduled = false)
+        assertEquals(0, summary.dayHrCount)
+        assertEquals(0, summary.dayHrFailedCount)
+        assertTrue(env.hrWritten.isEmpty())
+        assertTrue(summary.detail.contains("全天心率 目标10分钟，手表占5分钟跳过，云端已有5分钟（覆盖率>=90%）"))
+        assertTrue(day in env.dayHrBackfilledDays)
+    }
+
+    @Test fun dayBatchFailureDoesNotMarkAndNextRunResumes() = runBlocking {
+        val server = FakeServer()
+        val gapDay = today - 86_400L
+        val sessions = listOf(sessionFor(today), sessionFor(today - 2 * 86_400L))
+        val samples = (0 until 3).map { HeartRateSample(gapDay + 36_000 + it * 70L, 61) }
+        val env = FakeEnv(
+            server, sessions, rangeDays = 3, confirmed = true,
+            hrSamples = samples, failHrWrite = true,
+        )
+        val first = runSleepWriteback(env, isScheduled = false)
+        assertEquals(1, first.dayHrFailedCount)
+        assertEquals(0, first.dayHrCount)
+        assertTrue(first.detail.contains("全天心率 写失败"))
+        assertTrue(gapDay !in env.dayHrBackfilledDays)
+        env.failHrWrite = false
+        val second = runSleepWriteback(env, isScheduled = false)
+        assertEquals(1, second.dayHrCount)
+        assertEquals(0, second.dayHrFailedCount)
+        assertEquals(samples.map { it.timeSeconds }, env.hrWritten.map { (it["time"] as JsonPrimitive).long })
+        assertTrue(gapDay in env.dayHrBackfilledDays)
     }
 }

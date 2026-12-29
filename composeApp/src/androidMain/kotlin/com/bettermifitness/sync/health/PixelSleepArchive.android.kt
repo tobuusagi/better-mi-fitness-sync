@@ -119,6 +119,27 @@ internal object PixelSleepArchive {
         }
     }
 
+    suspend fun isDayHeartRateBackfilled(
+        context: Context,
+        accountId: String,
+        dayStartSeconds: Long,
+    ): Boolean = withContext(Dispatchers.IO) {
+        lock.withLock { prefs(context).getBoolean("mi_day_hr_v2:$dayStartSeconds:$accountId", false) }
+    }
+
+    suspend fun markDayHeartRateBackfilled(
+        context: Context,
+        accountId: String,
+        dayStartSeconds: Long,
+    ) = withContext(Dispatchers.IO) {
+        lock.withLock {
+            check(
+                prefs(context).edit()
+                    .putBoolean("mi_day_hr_v2:$dayStartSeconds:$accountId", true).commit(),
+            ) { "Day heart rate backfill commit failed" }
+        }
+    }
+
     /** Clear the backfill flag after the day's heart-rate rows were deleted (overwrite). */
     suspend fun clearHeartRateBackfilled(
         context: Context,
